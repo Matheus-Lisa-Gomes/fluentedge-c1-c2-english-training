@@ -117,6 +117,9 @@ export class SpeechEngine {
     this.onComplete = null;
     this._autoStopTimer = null;
     this.singleWordRecognition = null;
+    this.freeDictationRecognition = null;
+    this.isDictating = false;
+    this._dictationTimer = null;
 
     this.initRecognition();
   }
@@ -1875,7 +1878,7 @@ export class SpeechEngine {
       }
 
       const draw = () => {
-        if (!this.isListening) return;
+        if (!this.isListening && !this.isDictating) return;
 
         this.visualizerAnimationId = requestAnimationFrame(draw);
         this.analyser.getByteFrequencyData(dataArray);
@@ -2145,6 +2148,142 @@ export class SpeechEngine {
         this.singleWordRecognition.abort();
       } catch (_) {}
       this.singleWordRecognition = null;
+    }
+  }
+
+  /**
+   * Free-form continuous speech dictation for Communication Lab (Stage 4).
+   * Reuses browser SpeechRecognition, accent settings, and AudioVisualizer
+   * without coupling to Stage 3's scripted teleprompter tokens.
+   */
+  async startFreeDictation(options = {}) {
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      if (options.onError) {
+        options.onError('Speech recognition is not supported in this browser. Please type your response or use Google Chrome / Microsoft Edge.');
+      }
+      return false;
+    }
+
+    if (this.isListening) {
+      await this.stopListening();
+    }
+    this.stopSingleWordPronunciation();
+    this.stopFreeDictation();
+
+    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+      this.ensureMediaStream().catch(() => {});
+    }
+
+    const recognition = new SpeechRecognition();
+    this.freeDictationRecognition = recognition;
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.maxAlternatives = 1;
+    recognition.lang = this.currentAccent === 'uk' ? 'en-GB' : 'en-US';
+
+    this.isDictating = true;
+    const startMs = Date.now();
+    let finalTranscript = '';
+
+    this._dictationTimer = setInterval(() => {
+      if (!this.isDictating) return;
+      const elapsedSec = Math.max(1, Math.round((Date.now() - startMs) / 1000));
+      const words = finalTranscript.trim() ? finalTranscript.trim().split(/\s+/).length : 0;
+      const wpm = elapsedSec >= 5 ? Math.round((words / elapsedSec) * 60) : 0;
+      if (options.onMetrics) options.onMetrics({ elapsedSeconds: elapsedSec, wordCount: words, wpm });
+    }, 1000);
+
+    recognition.onstart = () => {
+      if (this.mediaStream && this.mediaStream.active) {
+        this.mediaStream.getAudioTracks().forEach(track => { track.enabled = true; });
+      }
+      if (options.onStart) options.onStart();
+      if (options.canvas) {
+        setTimeout(() => {
+          if (this.isDictating) {
+            this.startAudioVisualizer(options.canvas).catch(() => {});
+          }
+        }, 60);
+      }
+    };
+
+    recognition.onresult = (event) => {
+      let interimChunk = '';
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const chunk = (event.results[i][0]?.transcript || '').trim();
+        if (!chunk) continue;
+        if (event.results[i].isFinal) {
+          finalTranscript = finalTranscript ? `${finalTranscript} ${chunk}` : chunk;
+        } else {
+          interimChunk = interimChunk ? `${interimChunk} ${chunk}` : chunk;
+        }
+      }
+      if (options.onTranscript) {
+        options.onTranscript({
+          finalText: finalTranscript.trim(),
+          interimText: interimChunk.trim()
+        });
+      }
+    };
+
+    recognition.onerror = (event) => {
+      if (event.error === 'no-speech') return;
+      if (event.error === 'not-allowed') {
+        if (options.onError) options.onError('Microphone permission denied. You can continue typing your response.');
+        this.stopFreeDictation();
+      } else if (event.error === 'network') {
+        if (options.onError) options.onError('Speech recognition network error. Chrome or Edge is recommended; text input remains available.');
+        this.stopFreeDictation();
+      } else if (event.error === 'audio-capture') {
+        if (options.onError) options.onError('No active microphone detected. Please type your response or verify mic settings.');
+        this.stopFreeDictation();
+      }
+    };
+
+    recognition.onend = () => {
+      if (this.isDictating && this.freeDictationRecognition === recognition) {
+        setTimeout(() => {
+          if (!this.isDictating || this.freeDictationRecognition !== recognition) return;
+          try { recognition.start(); } catch (_) {}
+        }, 100);
+        return;
+      }
+      if (options.onStop) {
+        const elapsedSec = Math.max(1, Math.round((Date.now() - startMs) / 1000));
+        const words = finalTranscript.trim() ? finalTranscript.trim().split(/\s+/).length : 0;
+        const wpm = elapsedSec >= 4 ? Math.round((words / elapsedSec) * 60) : 0;
+        options.onStop({ finalText: finalTranscript.trim(), elapsedSeconds: elapsedSec, wpm });
+      }
+    };
+
+    try {
+      recognition.start();
+      return true;
+    } catch (err) {
+      this.stopFreeDictation();
+      if (options.onError) options.onError('Could not start microphone dictation. Please use the text input.');
+      return false;
+    }
+  }
+
+  /**
+   * Stop any active Communication Lab free-form dictation cleanly
+   */
+  stopFreeDictation() {
+    const wasDictating = this.isDictating;
+    this.isDictating = false;
+    if (this._dictationTimer) {
+      clearInterval(this._dictationTimer);
+      this._dictationTimer = null;
+    }
+    if (this.freeDictationRecognition) {
+      const rec = this.freeDictationRecognition;
+      this.freeDictationRecognition = null;
+      try { rec.stop(); } catch (_) {}
+    }
+    if (wasDictating) {
+      this.stopAudioVisualizer();
     }
   }
 

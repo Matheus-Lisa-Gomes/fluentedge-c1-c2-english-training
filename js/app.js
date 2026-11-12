@@ -6,6 +6,7 @@ import { TOPICS, MAIN_SUBJECTS, SUB_THEMES, generateRandomTreeTopic, generateTop
 import { getRandomVocabularySet, getRandomSingleVocabularyWord, VOCABULARY_LEXICON } from './data/vocabulary.js';
 import { analyzeQuickMetrics, evaluateEssay, checkTargetWordUsage, generateAiEssayPrompt } from './modules/evaluator.js';
 import { SpeechEngine } from './modules/speech.js';
+import { CommunicationLabController } from './modules/communication.js';
 
 class FluentEdgeApp {
   constructor() {
@@ -22,9 +23,11 @@ class FluentEdgeApp {
 
     this.activeVocabulary = [];
     this.speechEngine = new SpeechEngine();
+    this.communicationLab = null;
     this.lastEvaluationResult = null;
     this.meetsC1Threshold = false;
     this.currentStage = 1;
+    this.lastEssayStage = 1;
 
     // Individual Word Practice (Repeat-After-Me Drill) state
     this.practiceQueue = [];
@@ -44,6 +47,14 @@ class FluentEdgeApp {
     this.bindHotkeys();
     this.setupSpeechEngineCallbacks();
     this.initVoiceSelection();
+    if (this.dom.communicationLabPanel) {
+      this.communicationLab = new CommunicationLabController({
+        container: this.dom.communicationLabPanel,
+        speechEngine: this.speechEngine,
+        targetLevel: this.targetLevel,
+        onExitLab: () => this.setStage(this.lastEssayStage || 1)
+      });
+    }
     this.setTargetLevel(this.targetLevel, true);
     this.setTopicDifficulty(this.topicDifficulty, false);
     this.loadTopic(this.currentTopic);
@@ -60,6 +71,7 @@ class FluentEdgeApp {
       historyList: null,
       modeC1Btn: document.getElementById('modeC1Btn'),
       modeC2Btn: document.getElementById('modeC2Btn'),
+      commLabHeaderBtn: document.getElementById('commLabHeaderBtn'),
 
       // Voice & Accent Header Controls
       headerVoiceBar: document.getElementById('headerVoiceBar'),
@@ -67,6 +79,7 @@ class FluentEdgeApp {
       voiceGenderBtns: document.querySelectorAll('.voice-gender-btn'),
 
       // Stepper
+      phaseStepper: document.querySelector('.phase-stepper'),
       stepIndicator1: document.getElementById('stepIndicator1'),
       stepIndicator2: document.getElementById('stepIndicator2'),
       stepIndicator3: document.getElementById('stepIndicator3'),
@@ -80,6 +93,7 @@ class FluentEdgeApp {
       stage1Panel: document.getElementById('stage1Panel'),
       stage2Panel: document.getElementById('stage2Panel'),
       speakingStudio: document.getElementById('speakingStudio'),
+      communicationLabPanel: document.getElementById('communicationLabPanel'),
       chromeOriginNotice: document.getElementById('chromeOriginNotice'),
       proceedToStage2Btn: document.getElementById('proceedToStage2Btn'),
       backToStage1Btn: document.getElementById('backToStage1Btn'),
@@ -385,6 +399,15 @@ class FluentEdgeApp {
         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); this.setStage(3); }
       });
     }
+    if (this.dom.commLabHeaderBtn) {
+      this.dom.commLabHeaderBtn.addEventListener('click', () => {
+        if (this.currentStage === 4) {
+          this.setStage(this.lastEssayStage || 1);
+        } else {
+          this.setStage(4);
+        }
+      });
+    }
 
     // Stage transition buttons
     if (this.dom.proceedToStage2Btn) {
@@ -522,6 +545,13 @@ class FluentEdgeApp {
       if (e.altKey && e.key === '3' && !modalOpen) {
         e.preventDefault();
         this.setStage(3);
+        return;
+      }
+
+      // Alt+4  →  Stage 4 (Communication Lab)
+      if (e.altKey && e.key === '4' && !modalOpen) {
+        e.preventDefault();
+        this.setStage(4);
         return;
       }
 
@@ -762,6 +792,10 @@ class FluentEdgeApp {
 
     this.updateEducationalRequirementsCard();
 
+    if (this.communicationLab) {
+      this.communicationLab.setTargetLevel(level);
+    }
+
     if (this.dom.essayInput) {
       this.refreshRandomVocabulary(true);
       this.handleEditorInput();
@@ -833,7 +867,31 @@ class FluentEdgeApp {
       }
     }
 
+    if (this.currentStage === 3 && stageNum !== 3) {
+      this.speechEngine.stopListening();
+      this.speechEngine.stopSpeakingModel();
+    }
+    if (this.currentStage === 4 && stageNum !== 4 && this.communicationLab) {
+      this.communicationLab.cleanupActiveMedia();
+    }
+
     this.currentStage = stageNum;
+    if (stageNum >= 1 && stageNum <= 3) {
+      this.lastEssayStage = stageNum;
+    }
+
+    document.body.classList.toggle('stage-4-active', stageNum === 4);
+    if (this.dom.phaseStepper) {
+      this.dom.phaseStepper.style.display = stageNum === 4 ? 'none' : '';
+    }
+    if (this.dom.commLabHeaderBtn) {
+      const isComm = stageNum === 4;
+      this.dom.commLabHeaderBtn.classList.toggle('active', isComm);
+      this.dom.commLabHeaderBtn.setAttribute('aria-pressed', isComm ? 'true' : 'false');
+      this.dom.commLabHeaderBtn.title = isComm
+        ? 'Return to Essay & Speaking Studio'
+        : 'Open Communication Lab — Interactive Real-World Training (Alt+4)';
+    }
 
     // Toggle Stage views
     if (this.dom.stage1Panel) {
@@ -848,15 +906,19 @@ class FluentEdgeApp {
       this.dom.speakingStudio.style.display = stageNum === 3 ? 'block' : 'none';
       this.dom.speakingStudio.classList.toggle('active-stage', stageNum === 3);
     }
+    if (this.dom.communicationLabPanel) {
+      this.dom.communicationLabPanel.style.display = stageNum === 4 ? 'block' : 'none';
+      this.dom.communicationLabPanel.classList.toggle('active-stage', stageNum === 4);
+    }
 
     // Update Stepper indicators
     if (this.dom.stepIndicator1) {
       this.dom.stepIndicator1.classList.toggle('active', stageNum === 1);
-      this.dom.stepIndicator1.classList.toggle('completed', stageNum > 1);
+      this.dom.stepIndicator1.classList.toggle('completed', stageNum > 1 && stageNum <= 3);
     }
     if (this.dom.stepIndicator2) {
       this.dom.stepIndicator2.classList.toggle('active', stageNum === 2);
-      this.dom.stepIndicator2.classList.toggle('completed', stageNum > 2);
+      this.dom.stepIndicator2.classList.toggle('completed', stageNum > 2 && stageNum <= 3);
     }
     if (this.dom.stepIndicator3) {
       this.dom.stepIndicator3.classList.toggle('active', stageNum === 3);
@@ -883,6 +945,8 @@ class FluentEdgeApp {
         this.speechEngine.setTargetText(text);
         this.renderTeleprompterTokens(this.speechEngine.targetTokens);
       }
+    } else if (stageNum === 4 && this.communicationLab) {
+      this.communicationLab.render();
     }
 
     window.scrollTo(0, 0);

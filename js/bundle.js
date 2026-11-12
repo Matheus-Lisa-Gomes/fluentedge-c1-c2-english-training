@@ -15837,6 +15837,9 @@ class SpeechEngine {
     this.onComplete = null;
     this._autoStopTimer = null;
     this.singleWordRecognition = null;
+    this.freeDictationRecognition = null;
+    this.isDictating = false;
+    this._dictationTimer = null;
 
     this.initRecognition();
   }
@@ -17595,7 +17598,7 @@ class SpeechEngine {
       }
 
       const draw = () => {
-        if (!this.isListening) return;
+        if (!this.isListening && !this.isDictating) return;
 
         this.visualizerAnimationId = requestAnimationFrame(draw);
         this.analyser.getByteFrequencyData(dataArray);
@@ -17869,6 +17872,142 @@ class SpeechEngine {
   }
 
   /**
+   * Free-form continuous speech dictation for Communication Lab (Stage 4).
+   * Reuses browser SpeechRecognition, accent settings, and AudioVisualizer
+   * without coupling to Stage 3's scripted teleprompter tokens.
+   */
+  async startFreeDictation(options = {}) {
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      if (options.onError) {
+        options.onError('Speech recognition is not supported in this browser. Please type your response or use Google Chrome / Microsoft Edge.');
+      }
+      return false;
+    }
+
+    if (this.isListening) {
+      await this.stopListening();
+    }
+    this.stopSingleWordPronunciation();
+    this.stopFreeDictation();
+
+    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+      this.ensureMediaStream().catch(() => {});
+    }
+
+    const recognition = new SpeechRecognition();
+    this.freeDictationRecognition = recognition;
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.maxAlternatives = 1;
+    recognition.lang = this.currentAccent === 'uk' ? 'en-GB' : 'en-US';
+
+    this.isDictating = true;
+    const startMs = Date.now();
+    let finalTranscript = '';
+
+    this._dictationTimer = setInterval(() => {
+      if (!this.isDictating) return;
+      const elapsedSec = Math.max(1, Math.round((Date.now() - startMs) / 1000));
+      const words = finalTranscript.trim() ? finalTranscript.trim().split(/\s+/).length : 0;
+      const wpm = elapsedSec >= 5 ? Math.round((words / elapsedSec) * 60) : 0;
+      if (options.onMetrics) options.onMetrics({ elapsedSeconds: elapsedSec, wordCount: words, wpm });
+    }, 1000);
+
+    recognition.onstart = () => {
+      if (this.mediaStream && this.mediaStream.active) {
+        this.mediaStream.getAudioTracks().forEach(track => { track.enabled = true; });
+      }
+      if (options.onStart) options.onStart();
+      if (options.canvas) {
+        setTimeout(() => {
+          if (this.isDictating) {
+            this.startAudioVisualizer(options.canvas).catch(() => {});
+          }
+        }, 60);
+      }
+    };
+
+    recognition.onresult = (event) => {
+      let interimChunk = '';
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const chunk = (event.results[i][0]?.transcript || '').trim();
+        if (!chunk) continue;
+        if (event.results[i].isFinal) {
+          finalTranscript = finalTranscript ? `${finalTranscript} ${chunk}` : chunk;
+        } else {
+          interimChunk = interimChunk ? `${interimChunk} ${chunk}` : chunk;
+        }
+      }
+      if (options.onTranscript) {
+        options.onTranscript({
+          finalText: finalTranscript.trim(),
+          interimText: interimChunk.trim()
+        });
+      }
+    };
+
+    recognition.onerror = (event) => {
+      if (event.error === 'no-speech') return;
+      if (event.error === 'not-allowed') {
+        if (options.onError) options.onError('Microphone permission denied. You can continue typing your response.');
+        this.stopFreeDictation();
+      } else if (event.error === 'network') {
+        if (options.onError) options.onError('Speech recognition network error. Chrome or Edge is recommended; text input remains available.');
+        this.stopFreeDictation();
+      } else if (event.error === 'audio-capture') {
+        if (options.onError) options.onError('No active microphone detected. Please type your response or verify mic settings.');
+        this.stopFreeDictation();
+      }
+    };
+
+    recognition.onend = () => {
+      if (this.isDictating && this.freeDictationRecognition === recognition) {
+        setTimeout(() => {
+          if (!this.isDictating || this.freeDictationRecognition !== recognition) return;
+          try { recognition.start(); } catch (_) {}
+        }, 100);
+        return;
+      }
+      if (options.onStop) {
+        const elapsedSec = Math.max(1, Math.round((Date.now() - startMs) / 1000));
+        const words = finalTranscript.trim() ? finalTranscript.trim().split(/\s+/).length : 0;
+        const wpm = elapsedSec >= 4 ? Math.round((words / elapsedSec) * 60) : 0;
+        options.onStop({ finalText: finalTranscript.trim(), elapsedSeconds: elapsedSec, wpm });
+      }
+    };
+
+    try {
+      recognition.start();
+      return true;
+    } catch (err) {
+      this.stopFreeDictation();
+      if (options.onError) options.onError('Could not start microphone dictation. Please use the text input.');
+      return false;
+    }
+  }
+
+  /**
+   * Stop any active Communication Lab free-form dictation cleanly
+   */
+  stopFreeDictation() {
+    const wasDictating = this.isDictating;
+    this.isDictating = false;
+    if (this._dictationTimer) {
+      clearInterval(this._dictationTimer);
+      this._dictationTimer = null;
+    }
+    if (this.freeDictationRecognition) {
+      const rec = this.freeDictationRecognition;
+      this.freeDictationRecognition = null;
+      try { rec.stop(); } catch (_) {}
+    }
+    if (wasDictating) {
+      this.stopAudioVisualizer();
+    }
+  }
+
+  /**
    * Helper to retrieve syllable & stress information for a given word
    */
   getWordSyllableAndStress(word) {
@@ -18137,7 +18276,6173 @@ SpeechEngine.levenshteinDistance = levenshteinDistance;
 
 
   // ==========================================
-  // 5. MAIN APP LOGIC
+  // 5. COMMUNICATION LAB (STAGE 4)
+  // ==========================================
+/**
+ * FluentEdge Communication Lab — Structured Discussions Scenario Bank
+ * 20 Scenarios (10 C1 Advanced + 10 C2 Proficiency)
+ * Category: 'structured-discussion'
+ */
+const COMM_DISCUSSIONS = [
+  // ── C1 ADVANCED (10 Scenarios) ───────────────────────────────────────────
+  {
+    id: 'discussion_c1_001',
+    category: 'structured-discussion',
+    level: 'C1',
+    domain: 'technology',
+    title: 'Regulating Artificial Intelligence',
+    role: 'Policy Forum Panelist',
+    context: 'You are participating in a public policy roundtable examining whether national governments should impose binding regulations on commercial artificial intelligence systems.',
+    prompt: 'Should governments strictly regulate the deployment of artificial intelligence, even if doing so slows domestic innovation?',
+    objectives: [
+      'Formulate a clear, defensible opening position',
+      'Support claims with concrete mechanisms or risks',
+      'Respond constructively to an opposing economic argument',
+      'Synthesize a balanced policy conclusion'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'counterargument',
+        label: 'Counterargument',
+        prompt: 'An industry representative argues that heavy regulation merely pushes AI startups offshore to less regulated jurisdictions without making technology safer. How do you respond?'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Follow-Up Question',
+        prompt: 'Which specific domain—healthcare, hiring, or media—should carry the strictest regulatory threshold first, and why?'
+      }
+    ],
+    followUps: [
+      'An industry representative argues that heavy regulation merely pushes AI startups offshore to less regulated jurisdictions without making technology safer. How do you respond?',
+      'Which specific domain—healthcare, hiring, or media—should carry the strictest regulatory threshold first, and why?'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'academic',
+    expectedConcepts: ['regulation', 'innovation', 'risk', 'oversight', 'accountability', 'competitiveness'],
+    suggestedDuration: 180,
+    prepTime: 30,
+    vocabularySupport: ['oversight', 'mitigate', 'innovation', 'accountability']
+  },
+  {
+    id: 'discussion_c1_002',
+    category: 'structured-discussion',
+    level: 'C1',
+    domain: 'environment',
+    title: 'Economic Growth vs Ecological Sustainability',
+    role: 'Economic & Climate Symposium Speaker',
+    context: 'You are contributing to an academic seminar on whether continuous GDP growth can coexist with planetary climate targets.',
+    prompt: 'Is sustained economic growth genuinely compatible with long-term environmental sustainability?',
+    objectives: [
+      'Take a clear stance on decoupling growth from emissions',
+      'Use concrete economic or ecological examples',
+      'Address the equity concern for developing economies',
+      'Offer a coherent synthesis'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'counterargument',
+        label: 'Counterargument',
+        prompt: 'A delegate from a rapidly industrializing nation counters that halting growth would trap millions in poverty while wealthy nations already reaped the benefits of fossil fuels. How do you address this?'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Follow-Up Question',
+        prompt: 'What concrete policy instrument—carbon pricing, green subsidies, or circular-economy mandates—offers the most realistic path forward?'
+      }
+    ],
+    followUps: [
+      'A delegate from a rapidly industrializing nation counters that halting growth would trap millions in poverty while wealthy nations already reaped the benefits of fossil fuels. How do you address this?',
+      'What concrete policy instrument—carbon pricing, green subsidies, or circular-economy mandates—offers the most realistic path forward?'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'academic',
+    expectedConcepts: ['growth', 'sustainability', 'emissions', 'decoupling', 'equity', 'transition'],
+    suggestedDuration: 180,
+    prepTime: 30,
+    vocabularySupport: ['sustainability', 'incentive', 'transition', 'disparity']
+  },
+  {
+    id: 'discussion_c1_003',
+    category: 'structured-discussion',
+    level: 'C1',
+    domain: 'education',
+    title: 'Practical Skills vs Theoretical Knowledge in Universities',
+    role: 'University Curriculum Committee Member',
+    context: 'Your university senate is debating whether undergraduate degrees should shift heavily toward vocational, industry-ready training.',
+    prompt: 'Should universities prioritize practical employability skills over foundational theoretical knowledge?',
+    objectives: [
+      'Clarify the core purpose of higher education',
+      'Compare short-term employability with long-term adaptability',
+      'Refute or qualify the counterargument thoughtfully',
+      'Propose a workable curricular balance'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'counterargument',
+        label: 'Counterargument',
+        prompt: 'A student representative points out that graduates carry substantial tuition debt and struggle when employers demand immediate technical fluency. How do you respond?'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Follow-Up Question',
+        prompt: 'If technical tools become obsolete within five years, how should universities keep practical training relevant without diluting academic rigor?'
+      }
+    ],
+    followUps: [
+      'A student representative points out that graduates carry substantial tuition debt and struggle when employers demand immediate technical fluency. How do you respond?',
+      'If technical tools become obsolete within five years, how should universities keep practical training relevant without diluting academic rigor?'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'academic',
+    expectedConcepts: ['universities', 'theory', 'practical', 'employability', 'curriculum', 'adaptability'],
+    suggestedDuration: 180,
+    prepTime: 30,
+    vocabularySupport: ['curriculum', 'foundational', 'obsolete', 'rigor']
+  },
+  {
+    id: 'discussion_c1_004',
+    category: 'structured-discussion',
+    level: 'C1',
+    domain: 'workplace',
+    title: 'Remote Work and Organizational Productivity',
+    role: 'Organizational Strategy Advisor',
+    context: 'You are speaking on a workplace future panel comparing fully remote, hybrid, and in-office operational models.',
+    prompt: 'Does widespread remote work genuinely improve long-term productivity, or does it quietly erode organizational cohesion?',
+    objectives: [
+      'Distinguish individual output from collaborative innovation',
+      'Support your view with workplace evidence or mechanisms',
+      'Respond directly to mentorship concerns',
+      'Conclude with actionable organizational criteria'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'counterargument',
+        label: 'Counterargument',
+        prompt: 'An operations director argues that junior employees learn far more slowly without spontaneous desk-side mentoring and informal office feedback. How do you counter or qualify that?'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Follow-Up Question',
+        prompt: 'How should organizations measure productivity fairly across remote and on-site staff without resorting to intrusive surveillance software?'
+      }
+    ],
+    followUps: [
+      'An operations director argues that junior employees learn far more slowly without spontaneous desk-side mentoring and informal office feedback. How do you counter or qualify that?',
+      'How should organizations measure productivity fairly across remote and on-site staff without resorting to intrusive surveillance software?'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'professional',
+    expectedConcepts: ['remote', 'productivity', 'collaboration', 'mentoring', 'autonomy', 'hybrid'],
+    suggestedDuration: 180,
+    prepTime: 25,
+    vocabularySupport: ['cohesion', 'autonomy', 'mentorship', 'surveillance']
+  },
+  {
+    id: 'discussion_c1_005',
+    category: 'structured-discussion',
+    level: 'C1',
+    domain: 'ethics',
+    title: 'Tech Companies and Social Consequences',
+    role: 'Digital Ethics Forum Participant',
+    context: 'You are debating platform accountability after research links recommendation algorithms to adolescent anxiety and civic polarization.',
+    prompt: 'Should technology companies be held legally responsible for the broader social consequences of their products?',
+    objectives: [
+      'Define the boundary between neutral tool and engineered incentive',
+      'Assess feasibility and unintended risks of legal liability',
+      'Respond to free-expression concerns',
+      'Synthesize an enforceable standard'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'counterargument',
+        label: 'Counterargument',
+        prompt: 'A legal scholar warns that making platforms liable for downstream social effects will incentivize aggressive over-censorship of legitimate debate. How do you respond?'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Follow-Up Question',
+        prompt: 'Where do you draw the line between individual user agency and algorithmic design responsibility?'
+      }
+    ],
+    followUps: [
+      'A legal scholar warns that making platforms liable for downstream social effects will incentivize aggressive over-censorship of legitimate debate. How do you respond?',
+      'Where do you draw the line between individual user agency and algorithmic design responsibility?'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'academic',
+    expectedConcepts: ['liability', 'platforms', 'algorithms', 'censorship', 'agency', 'accountability'],
+    suggestedDuration: 180,
+    prepTime: 30,
+    vocabularySupport: ['culpability', 'incentivize', 'polarization', 'agency']
+  },
+  {
+    id: 'discussion_c1_006',
+    category: 'structured-discussion',
+    level: 'C1',
+    domain: 'economics',
+    title: 'Innovation and Economic Inequality',
+    role: 'Socioeconomic Debate Contributor',
+    context: 'You are addressing an economics forum examining whether rapid technological progress inevitably concentrates wealth.',
+    prompt: 'Is widening economic inequality an inevitable consequence of technological innovation?',
+    objectives: [
+      'Separate technological disruption from policy choices',
+      'Provide historical or contemporary illustrations',
+      'Respond to the capital-versus-labor counterargument',
+      'Outline realistic mitigating mechanisms'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'counterargument',
+        label: 'Counterargument',
+        prompt: 'A venture economist argues that high returns to innovation are precisely what finance risky breakthroughs that later raise living standards for everyone. How do you respond?'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Follow-Up Question',
+        prompt: 'If redistribution occurs only after wealth concentrates, is pre-distribution—such as worker ownership or public R&D equity—more effective?'
+      }
+    ],
+    followUps: [
+      'A venture economist argues that high returns to innovation are precisely what finance risky breakthroughs that later raise living standards for everyone. How do you respond?',
+      'If redistribution occurs only after wealth concentrates, is pre-distribution—such as worker ownership or public R&D equity—more effective?'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'academic',
+    expectedConcepts: ['inequality', 'innovation', 'redistribution', 'capital', 'wages', 'policy'],
+    suggestedDuration: 180,
+    prepTime: 30,
+    vocabularySupport: ['disparity', 'concentration', 'incentive', 'equitable']
+  },
+  {
+    id: 'discussion_c1_007',
+    category: 'structured-discussion',
+    level: 'C1',
+    domain: 'urbanism',
+    title: 'Car-Free City Centers',
+    role: 'Urban Mobility Panelist',
+    context: 'A municipal council is considering banning private combustion and electric cars from the historic downtown core.',
+    prompt: 'Should major cities ban private cars from urban centers in favor of public transit and micro-mobility?',
+    objectives: [
+      'Weigh environmental and livability gains against accessibility needs',
+      'Provide concrete urban design considerations',
+      'Address small-business and disability objections',
+      'Recommend a phased implementation strategy'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'counterargument',
+        label: 'Counterargument',
+        prompt: 'Local shopkeepers and residents with limited mobility argue that car bans hurt independent retail and isolate elderly commuters when transit links are uneven. How do you respond?'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Follow-Up Question',
+        prompt: 'Would congestion pricing achieve similar emissions reductions with fewer political and equity side effects?'
+      }
+    ],
+    followUps: [
+      'Local shopkeepers and residents with limited mobility argue that car bans hurt independent retail and isolate elderly commuters when transit links are uneven. How do you respond?',
+      'Would congestion pricing achieve similar emissions reductions with fewer political and equity side effects?'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'diplomatic',
+    expectedConcepts: ['transit', 'accessibility', 'congestion', 'commerce', 'emissions', 'infrastructure'],
+    suggestedDuration: 180,
+    prepTime: 25,
+    vocabularySupport: ['pedestrianize', 'infrastructure', 'equitable', 'congestion']
+  },
+  {
+    id: 'discussion_c1_008',
+    category: 'structured-discussion',
+    level: 'C1',
+    domain: 'media',
+    title: 'Public Funding for Independent Journalism',
+    role: 'Civic Media Policy Discussant',
+    context: 'Local newspapers are shutting down as digital advertising shifts to large platforms, raising concerns about democratic accountability.',
+    prompt: 'Should governments subsidize independent journalism to protect civic accountability, or does state funding compromise press independence?',
+    objectives: [
+      'Explain the market failure in local journalism',
+      'Evaluate independence safeguards versus political capture risks',
+      'Respond directly to taxpayer-bias objections',
+      'Propose a transparent funding governance model'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'counterargument',
+        label: 'Counterargument',
+        prompt: 'A critic argues that newsrooms dependent on state grants will inevitably soften investigative coverage of the government holding the purse strings. How do you address that?'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Follow-Up Question',
+        prompt: 'Could voucher systems—where citizens direct public funds to outlets of their choice—solve the editorial-independence dilemma?'
+      }
+    ],
+    followUps: [
+      'A critic argues that newsrooms dependent on state grants will inevitably soften investigative coverage of the government holding the purse strings. How do you address that?',
+      'Could voucher systems—where citizens direct public funds to outlets of their choice—solve the editorial-independence dilemma?'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'academic',
+    expectedConcepts: ['journalism', 'subsidy', 'independence', 'accountability', 'funding', 'trust'],
+    suggestedDuration: 180,
+    prepTime: 30,
+    vocabularySupport: ['impartiality', 'subsidize', 'editorial', 'accountability']
+  },
+  {
+    id: 'discussion_c1_009',
+    category: 'structured-discussion',
+    level: 'C1',
+    domain: 'health',
+    title: 'Preventive Healthcare vs Acute Treatment Budgets',
+    role: 'Public Health Policy Analyst',
+    context: 'A national health ministry has limited budget headroom and must allocate new funds between hospital capacity and long-term preventive programs.',
+    prompt: 'Should public healthcare systems shift significant funding from acute hospital care toward preventive lifestyle and screening programs?',
+    objectives: [
+      'Analyze short-term political pressure versus long-term savings',
+      'Ground claims in realistic healthcare trade-offs',
+      'Address immediate patient-waitlist objections',
+      'Present a balanced transition plan'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'counterargument',
+        label: 'Counterargument',
+        prompt: 'An emergency physician argues that cutting acute hospital expansion today leaves critically ill patients waiting dangerously long for treatment right now. How do you respond?'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Follow-Up Question',
+        prompt: 'How can policymakers overcome the fact that preventive health investments often pay off years after an election cycle ends?'
+      }
+    ],
+    followUps: [
+      'An emergency physician argues that cutting acute hospital expansion today leaves critically ill patients waiting dangerously long for treatment right now. How do you respond?',
+      'How can policymakers overcome the fact that preventive health investments often pay off years after an election cycle ends?'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'academic',
+    expectedConcepts: ['prevention', 'treatment', 'budget', 'outcomes', 'waitlists', 'long-term'],
+    suggestedDuration: 180,
+    prepTime: 25,
+    vocabularySupport: ['preventive', 'allocation', 'morbidity', 'trade-off']
+  },
+  {
+    id: 'discussion_c1_010',
+    category: 'structured-discussion',
+    level: 'C1',
+    domain: 'society',
+    title: 'Four-Day Workweek Adoption',
+    role: 'Labor Economics Discussant',
+    context: 'Several nations have piloted a four-day workweek with full pay, reporting higher retention alongside sector-specific staffing challenges.',
+    prompt: 'Is a four-day workweek with unchanged pay viable across the broader economy, or only feasible for knowledge workers?',
+    objectives: [
+      'Contrast salaried knowledge work with shift-based service sectors',
+      'Evaluate productivity gains against staffing costs',
+      'Respond directly to healthcare/hospitality feasibility objections',
+      'Synthesize sector-sensitive policy recommendations'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'counterargument',
+        label: 'Counterargument',
+        prompt: 'A hospital administrator points out that nurses and logistics staff cannot compress 24/7 coverage into four days without hiring 20% more staff. How do you respond?'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Follow-Up Question',
+        prompt: 'Could compressed schedules increase burnout during the remaining four workdays rather than improving well-being?'
+      }
+    ],
+    followUps: [
+      'A hospital administrator points out that nurses and logistics staff cannot compress 24/7 coverage into four days without hiring 20% more staff. How do you respond?',
+      'Could compressed schedules increase burnout during the remaining four workdays rather than improving well-being?'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'professional',
+    expectedConcepts: ['workweek', 'productivity', 'shift', 'burnout', 'coverage', 'costs'],
+    suggestedDuration: 180,
+    prepTime: 25,
+    vocabularySupport: ['viable', 'retention', 'compressed', 'disparity']
+  },
+
+  // ── C2 PROFICIENCY (10 Scenarios) ────────────────────────────────────────
+  {
+    id: 'discussion_c2_001',
+    category: 'structured-discussion',
+    level: 'C2',
+    domain: 'epistemology',
+    title: 'Algorithmic Curation and Epistemic Authority',
+    role: 'Senior Fellow in Digital Governance',
+    context: 'You are debating whether algorithmic feeds erode shared empirical baselines faster than traditional media gatekeepers did.',
+    prompt: 'To what extent has algorithmic personalization dismantled shared epistemic authority in modern democracies, and can institutional credibility be rebuilt without paternalism?',
+    objectives: [
+      'Articulate a nuanced thesis avoiding nostalgia for legacy gatekeepers',
+      'Analyze structural incentives behind epistemic fragmentation',
+      'Respond rigorously to claims that decentralization democratizes truth',
+      'Synthesize non-paternalistic institutional reforms'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'counterargument',
+        label: 'Counterargument',
+        prompt: 'A techno-optimist argues that legacy gatekeepers historically excluded marginalized voices, and that fragmented digital ecosystems reflect legitimate pluralism rather than epistemic decay. How do you refine your position?'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Follow-Up Question',
+        prompt: 'If algorithmic transparency alone fails to change user engagement habits, what structural interventions preserve both pluralism and factual accountability?'
+      }
+    ],
+    followUps: [
+      'A techno-optimist argues that legacy gatekeepers historically excluded marginalized voices, and that fragmented digital ecosystems reflect legitimate pluralism rather than epistemic decay. How do you refine your position?',
+      'If algorithmic transparency alone fails to change user engagement habits, what structural interventions preserve both pluralism and factual accountability?'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'academic',
+    expectedConcepts: ['epistemic', 'pluralism', 'algorithms', 'credibility', 'institutions', 'accountability'],
+    suggestedDuration: 210,
+    prepTime: 30,
+    vocabularySupport: ['epistemic', 'paternalism', 'fragmentation', 'pluralism']
+  },
+  {
+    id: 'discussion_c2_002',
+    category: 'structured-discussion',
+    level: 'C2',
+    domain: 'bioethics',
+    title: 'Germline Gene Editing Beyond Disease Prevention',
+    role: 'Bioethics Commission Chair',
+    context: 'Advances in CRISPR precision have reopened the boundary between therapeutic gene repair and heritable cognitive or physical enhancement.',
+    prompt: 'Where, if anywhere, can society coherently draw an ethical boundary between therapeutic genetic intervention and human enhancement?',
+    objectives: [
+      'Interrogate the philosophical stability of the therapy-vs-enhancement distinction',
+      'Examine intergenerational consent and social stratification risks',
+      'Engage critically with a pro-enhancement autonomy argument',
+      'Formulate a principled regulatory threshold'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'counterargument',
+        label: 'Counterargument',
+        prompt: 'A bioethicist contends that parents already invest heavily in private tutoring and nutrition to enhance their children’s life prospects; why should genetic optimization be singled out as uniquely unethical?'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Follow-Up Question',
+        prompt: 'Given that medical definitions of "normal functioning" shift culturally over time, how can international law enforce a durable line?'
+      }
+    ],
+    followUps: [
+      'A bioethicist contends that parents already invest heavily in private tutoring and nutrition to enhance their children’s life prospects; why should genetic optimization be singled out as uniquely unethical?',
+      'Given that medical definitions of "normal functioning" shift culturally over time, how can international law enforce a durable line?'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'academic',
+    expectedConcepts: ['therapeutic', 'enhancement', 'heritable', 'stratification', 'consent', 'boundary'],
+    suggestedDuration: 210,
+    prepTime: 30,
+    vocabularySupport: ['heritable', 'stratification', 'irrevocable', 'normative']
+  },
+  {
+    id: 'discussion_c2_003',
+    category: 'structured-discussion',
+    level: 'C2',
+    domain: 'economics',
+    title: 'Universal Basic Income in an Automated Economy',
+    role: 'Macroeconomic Policy Fellow',
+    context: 'You are participating in a high-level seminar on whether capital-intensive AI automation requires decoupling survival income from waged labor.',
+    prompt: 'Would a Universal Basic Income liberate human potential under widespread automation, or would it entrench a permanent two-tier society divided between capital owners and stipend recipients?',
+    objectives: [
+      'Analyze both inflationary/fiscal constraints and dignity-of-work concerns',
+      'Contrast unconditional cash transfers with targeted public services',
+      'Address the political-bargaining objection rigorously',
+      'Deliver a conceptually cohesive synthesis'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'counterargument',
+        label: 'Counterargument',
+        prompt: 'A labor historian warns that decoupling income from productive contribution strips citizens of collective bargaining leverage, leaving stipend recipients politically dependent on capital-owning elites. How do you respond?'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Follow-Up Question',
+        prompt: 'Would Sovereign Wealth Dividends or Universal Basic Services outperform a flat cash stipend under fiscal pressure?'
+      }
+    ],
+    followUps: [
+      'A labor historian warns that decoupling income from productive contribution strips citizens of collective bargaining leverage, leaving stipend recipients politically dependent on capital-owning elites. How do you respond?',
+      'Would Sovereign Wealth Dividends or Universal Basic Services outperform a flat cash stipend under fiscal pressure?'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'academic',
+    expectedConcepts: ['automation', 'stipend', 'bargaining', 'fiscal', 'dependency', 'redistribution'],
+    suggestedDuration: 210,
+    prepTime: 30,
+    vocabularySupport: ['decouple', 'entrench', 'leverage', 'unconditional']
+  },
+  {
+    id: 'discussion_c2_004',
+    category: 'structured-discussion',
+    level: 'C2',
+    domain: 'governance',
+    title: 'Technocratic Expertise vs Democratic Deliberation',
+    role: 'Constitutional Theory Colloquium Speaker',
+    context: 'Complex crises—pandemics, monetary shocks, climate tipping points—have prompted calls to insulate technical agencies further from electoral politics.',
+    prompt: 'When complex policy problems exceed average voter expertise, does delegating authority to independent technocrats strengthen democracy or hollow it out?',
+    objectives: [
+      'Distinguish instrumental efficiency from normative legitimacy',
+      'Evaluate accountability deficits in unelected agencies',
+      'Respond to populist backlash as both symptom and critique',
+      'Propose hybrid deliberative mechanisms'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'counterargument',
+        label: 'Counterargument',
+        prompt: 'A central banker argues that independent technical institutions exist precisely to prevent short-term electoral cycles from inflicting catastrophic inflation or ecological collapse. How do you balance competence with consent?'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Follow-Up Question',
+        prompt: 'Can randomly selected citizens’ assemblies meaningfully bridge technical complexity and democratic legitimacy, or are they merely symbolic?'
+      }
+    ],
+    followUps: [
+      'A central banker argues that independent technical institutions exist precisely to prevent short-term electoral cycles from inflicting catastrophic inflation or ecological collapse. How do you balance competence with consent?',
+      'Can randomly selected citizens’ assemblies meaningfully bridge technical complexity and democratic legitimacy, or are they merely symbolic?'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'academic',
+    expectedConcepts: ['technocracy', 'legitimacy', 'deliberation', 'accountability', 'expertise', 'consent'],
+    suggestedDuration: 210,
+    prepTime: 30,
+    vocabularySupport: ['legitimacy', 'technocratic', 'insulate', 'deliberative']
+  },
+  {
+    id: 'discussion_c2_005',
+    category: 'structured-discussion',
+    level: 'C2',
+    domain: 'law',
+    title: 'Algorithmic Sentencing and Predictive Justice',
+    role: 'Jurisprudence & AI Ethics Researcher',
+    context: 'Courts increasingly consult risk-assessment algorithms during bail and sentencing, claiming greater consistency than human judges.',
+    prompt: 'Can statistical risk-scoring tools make criminal justice fairer by curbing human bias, or do they launder historical inequities behind mathematical objectivity?',
+    objectives: [
+      'Examine the illusion of algorithmic neutrality versus human cognitive bias',
+      'Analyze due-process and explainability requirements',
+      'Address empirical consistency arguments fairly',
+      'Establish conditions for permissible or prohibited judicial use'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'counterargument',
+        label: 'Counterargument',
+        prompt: 'Empirical criminologists show that unassisted human judges exhibit severe afternoon fatigue and racial sentencing disparities; discarding tools that reduce variance could harm defendants overall. How do you respond?'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Follow-Up Question',
+        prompt: 'If a proprietary model’s weights cannot be cross-examined by defence counsel, does its use inherently violate procedural fairness?'
+      }
+    ],
+    followUps: [
+      'Empirical criminologists show that unassisted human judges exhibit severe afternoon fatigue and racial sentencing disparities; discarding tools that reduce variance could harm defendants overall. How do you respond?',
+      'If a proprietary model’s weights cannot be cross-examined by defence counsel, does its use inherently violate procedural fairness?'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'academic',
+    expectedConcepts: ['bias', 'due process', 'proprietary', 'equity', 'discretion', 'transparency'],
+    suggestedDuration: 210,
+    prepTime: 30,
+    vocabularySupport: ['disparity', 'procedural', 'opaque', 'recidivism']
+  },
+  {
+    id: 'discussion_c2_006',
+    category: 'structured-discussion',
+    level: 'C2',
+    domain: 'culture',
+    title: 'Global Lingua Franca and Cognitive Diversity',
+    role: 'Sociolinguistics Conference Keynote',
+    context: 'English increasingly dominates scientific publishing, international commerce, and AI training corpora.',
+    prompt: 'Does the global dominance of English accelerate cross-border collaboration at an acceptable cultural price, or does it silently impoverish conceptual and epistemological diversity?',
+    objectives: [
+      'Balance communicative efficiency against epistemic homogenization',
+      'Cite concrete impacts on non-Anglophone scholarship or local languages',
+      'Engage with the practical-access argument for a shared lingua franca',
+      'Propose realistic multilingual countermeasures'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'counterargument',
+        label: 'Counterargument',
+        prompt: 'A biomedical researcher notes that a shared scientific language has enabled rapid global vaccine collaboration that fragmented translation could never match. Does utility outweigh cultural loss?'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Follow-Up Question',
+        prompt: 'With high-accuracy neural translation and multilingual LLMs advancing rapidly, will the need for a single dominant lingua franca diminish or intensify?'
+      }
+    ],
+    followUps: [
+      'A biomedical researcher notes that a shared scientific language has enabled rapid global vaccine collaboration that fragmented translation could never match. Does utility outweigh cultural loss?',
+      'With high-accuracy neural translation and multilingual LLMs advancing rapidly, will the need for a single dominant lingua franca diminish or intensify?'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'academic',
+    expectedConcepts: ['lingua franca', 'diversity', 'translation', 'scholarship', 'homogenization', 'access'],
+    suggestedDuration: 210,
+    prepTime: 30,
+    vocabularySupport: ['homogenization', 'hegemony', 'vernacular', 'asymmetry']
+  },
+  {
+    id: 'discussion_c2_007',
+    category: 'structured-discussion',
+    level: 'C2',
+    domain: 'environment',
+    title: 'Solar Geoengineering as a Climate Emergency Brake',
+    role: 'Climate Governance Advisor',
+    context: 'As global warming nears critical thresholds, researchers are debating stratospheric aerosol injection despite asymmetric regional weather risks.',
+    prompt: 'Should humanity research and prepare solar geoengineering as an emergency backstop, or does merely normalizing it create a fatal moral hazard that weakens decarbonization?',
+    objectives: [
+      'Weigh tail-risk catastrophic warming against governance/termination shocks',
+      'Examine moral hazard critically rather than superficially',
+      'Address unilateral deployment risks by individual states',
+      'Outline rigorous international governance thresholds'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'counterargument',
+        label: 'Counterargument',
+        prompt: 'An atmospheric scientist argues that refusing even small-scale outdoor research leaves humanity blind if a vulnerable nation deploys geoengineering unilaterally during a lethal heatwave. How do you respond?'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Follow-Up Question',
+        prompt: 'Who holds legitimate veto power if geoengineering cools the global average while disrupting monsoon patterns in a specific region?'
+      }
+    ],
+    followUps: [
+      'An atmospheric scientist argues that refusing even small-scale outdoor research leaves humanity blind if a vulnerable nation deploys geoengineering unilaterally during a lethal heatwave. How do you respond?',
+      'Who holds legitimate veto power if geoengineering cools the global average while disrupting monsoon patterns in a specific region?'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'academic',
+    expectedConcepts: ['geoengineering', 'moral hazard', 'unilateral', 'decarbonization', 'governance', 'asymmetry'],
+    suggestedDuration: 210,
+    prepTime: 30,
+    vocabularySupport: ['moral hazard', 'unilateral', 'irreversible', 'threshold']
+  },
+  {
+    id: 'discussion_c2_008',
+    category: 'structured-discussion',
+    level: 'C2',
+    domain: 'philosophy',
+    title: 'Moral Agency and Autonomous Lethal Systems',
+    role: 'International Humanitarian Law Panelist',
+    context: 'Defence ministries argue autonomous targeting reduces human reaction error, whereas ethicists warn of an accountability vacuum.',
+    prompt: 'Can autonomous weapons ever satisfy international humanitarian law’s proportionality and distinction standards, or does removing human judgment in lethal decisions cross an absolute moral boundary?',
+    objectives: [
+      'Analyze the distinction between operational precision and moral responsibility',
+      'Interrogate the "meaningful human control" standard',
+      'Respond to battlefield-speed necessity arguments',
+      'Synthesize a coherent legal/ethical position'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'counterargument',
+        label: 'Counterargument',
+        prompt: 'A military strategist contends that human combatants under panic commit war crimes driven by fear and vengeance—emotions machines lack. Could autonomous systems actually reduce civilian casualties?'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Follow-Up Question',
+        prompt: 'When an autonomous system misidentifies a target due to adversarial spoofing, where should criminal accountability rest?'
+      }
+    ],
+    followUps: [
+      'A military strategist contends that human combatants under panic commit war crimes driven by fear and vengeance—emotions machines lack. Could autonomous systems actually reduce civilian casualties?',
+      'When an autonomous system misidentifies a target due to adversarial spoofing, where should criminal accountability rest?'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'academic',
+    expectedConcepts: ['accountability', 'proportionality', 'human control', 'moral agency', 'autonomous', 'liability'],
+    suggestedDuration: 210,
+    prepTime: 30,
+    vocabularySupport: ['proportionality', 'culpability', 'autonomous', 'inviolable']
+  },
+  {
+    id: 'discussion_c2_009',
+    category: 'structured-discussion',
+    level: 'C2',
+    domain: 'neuroscience',
+    title: 'Cognitive Liberty and Commercial Neurotechnology',
+    role: 'Neuroethics Policy Advisor',
+    context: 'Consumer neural interfaces are beginning to infer attention, fatigue, and emotional states in workplaces and gaming environments.',
+    prompt: 'Do existing data-privacy frameworks sufficiently protect mental privacy against neural-data harvesting, or does society require a distinct legal right to cognitive liberty?',
+    objectives: [
+      'Differentiate behavioral metadata from raw neural inference',
+      'Examine employer-coercion dynamics around cognitive monitoring',
+      'Engage with medical-innovation counterarguments',
+      'Articulate enforceable neurorights principles'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'counterargument',
+        label: 'Counterargument',
+        prompt: 'A medical device developer argues that sweeping "neurorights" legislation could stall non-invasive brain-computer interfaces that restore speech and mobility for paralyzed patients. How do you prevent regulatory overreach?'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Follow-Up Question',
+        prompt: 'If workers "consent" to attention-tracking headsets to qualify for safety bonuses, is that consent genuinely free?'
+      }
+    ],
+    followUps: [
+      'A medical device developer argues that sweeping "neurorights" legislation could stall non-invasive brain-computer interfaces that restore speech and mobility for paralyzed patients. How do you prevent regulatory overreach?',
+      'If workers "consent" to attention-tracking headsets to qualify for safety bonuses, is that consent genuinely free?'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'academic',
+    expectedConcepts: ['cognitive liberty', 'privacy', 'consent', 'neural', 'coercion', 'innovation'],
+    suggestedDuration: 210,
+    prepTime: 30,
+    vocabularySupport: ['inviolable', 'coercion', 'inference', 'jurisdiction']
+  },
+  {
+    id: 'discussion_c2_010',
+    category: 'structured-discussion',
+    level: 'C2',
+    domain: 'economics',
+    title: 'Intellectual Property in the Era of Synthetic Culture',
+    role: 'Cultural Economy & Copyright Scholar',
+    context: 'Generative models trained on decades of human creative archives can now produce commercial music, prose, and illustration at near-zero marginal cost.',
+    prompt: 'Should copyright law expand to treat style and training-corpus contribution as protected property, or does doing so privatize the shared cultural commons that all art builds upon?',
+    objectives: [
+      'Navigate the tension between artist livelihood and creative commons',
+      'Distinguish human stylistic influence from industrial-scale extraction',
+      'Respond to open-access / fair-use counterarguments',
+      'Propose a calibrated licensing or attribution framework'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'counterargument',
+        label: 'Counterargument',
+        prompt: 'An open-culture advocate warns that tightening copyright over artistic style will primarily enrich large media conglomerates—who own vast catalogs—while locking out independent creators and open-source tools. How do you answer that?'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Follow-Up Question',
+        prompt: 'How could collective licensing or provenance registries function in practice without creating prohibitive transaction costs?'
+      }
+    ],
+    followUps: [
+      'An open-culture advocate warns that tightening copyright over artistic style will primarily enrich large media conglomerates—who own vast catalogs—while locking out independent creators and open-source tools. How do you answer that?',
+      'How could collective licensing or provenance registries function in practice without creating prohibitive transaction costs?'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'academic',
+    expectedConcepts: ['copyright', 'commons', 'attribution', 'licensing', 'conglomerates', 'livelihood'],
+    suggestedDuration: 210,
+    prepTime: 30,
+    vocabularySupport: ['provenance', 'commons', 'remuneration', 'monopolize']
+  }
+];
+
+
+
+/**
+ * FluentEdge Communication Lab — Professional Communication Scenario Bank
+ * 15 Scenarios (8 C1 Advanced + 7 C2 Proficiency)
+ * Category: 'professional-communication'
+ */
+const COMM_PROFESSIONAL = [
+  // ── C1 ADVANCED (8 Scenarios) ────────────────────────────────────────────
+  {
+    id: 'professional_c1_001',
+    category: 'professional-communication',
+    level: 'C1',
+    domain: 'project-management',
+    subCategory: 'Project Discussions',
+    title: 'Defending an Ambitious Project Deadline',
+    role: 'Project Delivery Lead',
+    context: 'You are attending a cross-functional project meeting before a major product release. A senior colleague argues that the proposed six-week deadline is completely unrealistic.',
+    prompt: 'Explain why you believe the deadline can be achieved, acknowledge the genuine delivery risks, and propose a concrete contingency plan.',
+    objectives: [
+      'Maintain a calm, collaborative professional register',
+      'Justify feasibility with scope or milestone logic',
+      'Acknowledge real risks without sounding defensive',
+      'Present a clear contingency trigger and fallback'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'counterargument',
+        label: 'Colleague Objection',
+        prompt: 'Your colleague replies: "Even if the core build finishes on time, QA testing always uncovers integration bugs in the final week. Why should we risk a broken launch?"'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Sponsor Question',
+        prompt: 'The department sponsor asks: "What exact scope item would you cut first if an unexpected blocker hits in week four?"'
+      }
+    ],
+    followUps: [
+      'Your colleague replies: "Even if the core build finishes on time, QA testing always uncovers integration bugs in the final week. Why should we risk a broken launch?"',
+      'The department sponsor asks: "What exact scope item would you cut first if an unexpected blocker hits in week four?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'professional',
+    expectedConcepts: ['deadline', 'risk', 'contingency', 'scope', 'testing', 'milestone'],
+    suggestedDuration: 180,
+    prepTime: 25,
+    vocabularySupport: ['contingency', 'mitigate', 'deliverable', 'feasible']
+  },
+  {
+    id: 'professional_c1_002',
+    category: 'professional-communication',
+    level: 'C1',
+    domain: 'leadership',
+    subCategory: 'Workplace Feedback',
+    title: 'Delivering Constructive Feedback to a High Performer',
+    role: 'Engineering Team Manager',
+    context: 'A talented senior teammate consistently delivers strong technical work, but routinely interrupts junior colleagues during design reviews, causing them to withdraw.',
+    prompt: 'Conduct the opening of a private 1-on-1 feedback conversation that affirms their value while clearly addressing the behavioral impact and agreeing on change.',
+    objectives: [
+      'Use non-accusatory, behavior-focused language',
+      'Separate personal intent from team impact',
+      'Invite the colleague’s perspective diplomatically',
+      'Establish concrete next-step expectations'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'objection',
+        label: 'Defensive Reaction',
+        prompt: 'The colleague responds defensively: "I only jump in because meetings drag on and junior folks miss obvious edge cases. Are you saying I shouldn’t point out flaws?"'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Practical Alignment',
+        prompt: 'They ask: "Okay, what specifically do you want me to do differently in tomorrow’s architecture review?"'
+      }
+    ],
+    followUps: [
+      'The colleague responds defensively: "I only jump in because meetings drag on and junior folks miss obvious edge cases. Are you saying I shouldn’t point out flaws?"',
+      'They ask: "Okay, what specifically do you want me to do differently in tomorrow’s architecture review?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'diplomatic',
+    expectedConcepts: ['feedback', 'impact', 'inclusive', 'mentoring', 'behavior', 'meeting'],
+    suggestedDuration: 180,
+    prepTime: 25,
+    vocabularySupport: ['constructive', 'alienate', 'facilitate', 'alignment']
+  },
+  {
+    id: 'professional_c1_003',
+    category: 'professional-communication',
+    level: 'C1',
+    domain: 'negotiation',
+    subCategory: 'Negotiations',
+    title: 'Negotiating Scope Creep with a Key Client',
+    role: 'Client Solutions Architect',
+    context: 'Midway through a fixed-price consulting engagement, the client requests three custom analytics dashboards that were explicitly outside the signed Statement of Work.',
+    prompt: 'Respond diplomatically to the client’s request: protect project boundaries and team capacity while preserving goodwill and offering structured options.',
+    objectives: [
+      'Validate the client’s underlying business need',
+      'Clarify contractual boundaries without sounding rigid',
+      'Offer tiered alternatives (Phase 2 or trade-off swap)',
+      'Guide toward a clear commercial decision'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'objection',
+        label: 'Client Pushback',
+        prompt: 'The client pushes back: "We’ve already committed to showing those dashboards to our board next month, and frankly we assumed reporting was part of a full platform rollout."'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Resolution Check',
+        prompt: 'The client asks: "If we can’t wait for Phase 2, what can you deliver before the board meeting without doubling our budget?"'
+      }
+    ],
+    followUps: [
+      'The client pushes back: "We’ve already committed to showing those dashboards to our board next month, and frankly we assumed reporting was part of a full platform rollout."',
+      'The client asks: "If we can’t wait for Phase 2, what can you deliver before the board meeting without doubling our budget?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'diplomatic',
+    expectedConcepts: ['scope', 'timeline', 'budget', 'trade-off', 'option', 'prioritize'],
+    suggestedDuration: 180,
+    prepTime: 25,
+    vocabularySupport: ['ramifications', 'viable', 'compromise', 'allocate']
+  },
+  {
+    id: 'professional_c1_004',
+    category: 'professional-communication',
+    level: 'C1',
+    domain: 'career',
+    subCategory: 'Job Interviews',
+    title: 'Explaining a Major Project Failure in a Senior Interview',
+    role: 'Senior Candidate',
+    context: 'You are in a final-round panel interview for a senior leadership position. The hiring director asks about a time a project you led missed its target.',
+    prompt: 'Describe a realistic professional setback, take appropriate ownership without deflecting blame, explain what you diagnosed, and show what systemic change you implemented afterward.',
+    objectives: [
+      'Structure the narrative concisely (context, action, lesson)',
+      'Demonstrate accountability without self-sabotage',
+      'Articulate concrete operational lessons',
+      'Connect those lessons to the target role'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'follow-up',
+        label: 'Interviewer Probe',
+        prompt: 'The interviewer probes: "Looking back, what early warning signal did you miss—and why didn’t anyone flag it sooner?"'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Transferability Question',
+        prompt: 'They ask: "How would you apply that lesson in your first 60 days here if you noticed similar optimism bias on our team?"'
+      }
+    ],
+    followUps: [
+      'The interviewer probes: "Looking back, what early warning signal did you miss—and why didn’t anyone flag it sooner?"',
+      'They ask: "How would you apply that lesson in your first 60 days here if you noticed similar optimism bias on our team?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'professional',
+    expectedConcepts: ['ownership', 'lesson', 'warning', 'process', 'stakeholders', 'change'],
+    suggestedDuration: 180,
+    prepTime: 25,
+    vocabularySupport: ['accountability', 'oversight', 'remediate', 'retrospective']
+  },
+  {
+    id: 'professional_c1_005',
+    category: 'professional-communication',
+    level: 'C1',
+    domain: 'operations',
+    subCategory: 'Conflict Resolution',
+    title: 'Resolving a Priority Conflict Between Product and Security',
+    role: 'Cross-Team Mediator',
+    context: 'Product wants to ship an AI onboarding feature Friday to hit quarterly growth targets; Security wants a two-week delay for penetration testing and PII audit.',
+    prompt: 'Facilitate a constructive resolution between both leads that respects security compliance while addressing product’s commercial urgency.',
+    objectives: [
+      'Acknowledge both teams’ legitimate mandates',
+      'Reframe the binary ship-vs-delay deadlock',
+      'Propose risk-tiered rollout options (feature flag, limited beta)',
+      'Define clear sign-off ownership'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'objection',
+        label: 'Security Objection',
+        prompt: 'The Security Lead objects: "Even a limited beta exposes live customer PII if authentication tokens aren’t audited first. Who signs off on that residual risk?"'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Product Question',
+        prompt: 'The Product Lead asks: "What’s the fastest compliant compromise we can communicate to sales leadership today?"'
+      }
+    ],
+    followUps: [
+      'The Security Lead objects: "Even a limited beta exposes live customer PII if authentication tokens aren’t audited first. Who signs off on that residual risk?"',
+      'The Product Lead asks: "What’s the fastest compliant compromise we can communicate to sales leadership today?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'diplomatic',
+    expectedConcepts: ['security', 'release', 'risk', 'compromise', 'audit', 'stakeholders'],
+    suggestedDuration: 180,
+    prepTime: 25,
+    vocabularySupport: ['consensus', 'mitigation', 'compliant', 'expedite']
+  },
+  {
+    id: 'professional_c1_006',
+    category: 'professional-communication',
+    level: 'C1',
+    domain: 'communication',
+    subCategory: 'Presentations',
+    title: 'Executive Briefing on Rising Cloud Infrastructure Costs',
+    role: 'Platform Engineering Lead',
+    context: 'You are presenting a 2-minute quarterly briefing to non-technical finance executives after cloud spending rose 28% above forecast.',
+    prompt: 'Explain why infrastructure costs increased in clear business terms, separate healthy growth drivers from avoidable waste, and present your optimization roadmap.',
+    objectives: [
+      'Translate technical spend drivers into business metrics',
+      'Maintain calm credibility under financial scrutiny',
+      'Distinguish demand growth from inefficiency',
+      'Commit to measurable savings targets'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'objection',
+        label: 'CFO Challenge',
+        prompt: 'The CFO interrupts: "If customer revenue only grew 11%, why did cloud spend jump 28%? Isn’t this just weak engineering discipline?"'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Timeline Probe',
+        prompt: 'They follow up: "How quickly will those savings materialize on next quarter’s balance sheet without slowing customer-facing reliability?"'
+      }
+    ],
+    followUps: [
+      'The CFO interrupts: "If customer revenue only grew 11%, why did cloud spend jump 28%? Isn’t this just weak engineering discipline?"',
+      'They follow up: "How quickly will those savings materialize on next quarter’s balance sheet without slowing customer-facing reliability?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'professional',
+    expectedConcepts: ['cost', 'revenue', 'efficiency', 'forecast', 'reliability', 'savings'],
+    suggestedDuration: 180,
+    prepTime: 25,
+    vocabularySupport: ['disproportionate', 'optimize', 'governance', 'trajectory']
+  },
+  {
+    id: 'professional_c1_007',
+    category: 'professional-communication',
+    level: 'C1',
+    domain: 'collaboration',
+    subCategory: 'Professional Disagreements',
+    title: 'Challenging a VP’s Unverified Market Assumption',
+    role: 'Senior Product Analyst',
+    context: 'During a strategy planning meeting, a Vice President proposes pivoting the entire roadmap toward enterprise clients based on two anecdotal sales calls, contradicting retention data.',
+    prompt: 'Disagree respectfully with the VP’s proposal using empirical evidence, validate their strategic intent, and recommend a lower-risk validation step.',
+    objectives: [
+      'Disagree upward tactfully without undermining authority',
+      'Anchor objections in customer data rather than ego',
+      'Propose a fast, testable pilot instead of an all-in pivot',
+      'Maintain constructive meeting momentum'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'objection',
+        label: 'VP Pushback',
+        prompt: 'The VP replies: "Data always lags behind where the market is heading. If we wait for perfect statistical proof, competitors will take the enterprise accounts."'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Alignment Check',
+        prompt: 'They ask: "Design a two-week test we can run right now that satisfies both speed and your data concerns."'
+      }
+    ],
+    followUps: [
+      'The VP replies: "Data always lags behind where the market is heading. If we wait for perfect statistical proof, competitors will take the enterprise accounts."',
+      'They ask: "Design a two-week test we can run right now that satisfies both speed and your data concerns."'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'diplomatic',
+    expectedConcepts: ['evidence', 'assumption', 'enterprise', 'pilot', 'risk', 'validation'],
+    suggestedDuration: 180,
+    prepTime: 25,
+    vocabularySupport: ['anecdotal', 'empirical', 'calibrate', 'viable']
+  },
+  {
+    id: 'professional_c1_008',
+    category: 'professional-communication',
+    level: 'C1',
+    domain: 'management',
+    subCategory: 'Business Meetings',
+    title: 'Running a Focused Alignment Meeting Across Time Zones',
+    role: 'Distributed Operations Lead',
+    context: 'Two regional teams (London and São Paulo) are duplicating work and missing handoffs because weekly syncs turn into unfocused status updates.',
+    prompt: 'Open the alignment meeting by diagnosing the bottleneck neutrally, proposing a crisp async-plus-sync protocol, and securing mutual agreement.',
+    objectives: [
+      'Avoid blaming either regional office',
+      'Articulate clear decision and handoff rules',
+      'Respect time-zone equity',
+      'Confirm measurable follow-through'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'objection',
+        label: 'Team Concern',
+        prompt: 'A lead from São Paulo says: "Whenever decisions move asynchronous, London finalizes them before our morning starts. How do we prevent being sidelined?"'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Governance Question',
+        prompt: 'Someone asks: "What happens when an urgent blocker cannot wait for a 24-hour async review window?"'
+      }
+    ],
+    followUps: [
+      'A lead from São Paulo says: "Whenever decisions move asynchronous, London finalizes them before our morning starts. How do we prevent being sidelined?"',
+      'Someone asks: "What happens when an urgent blocker cannot wait for a 24-hour async review window?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'professional',
+    expectedConcepts: ['handoff', 'time zone', 'async', 'protocol', 'alignment', 'escalation'],
+    suggestedDuration: 180,
+    prepTime: 20,
+    vocabularySupport: ['asynchronous', 'bottleneck', 'equitable', 'escalation']
+  },
+
+  // ── C2 PROFICIENCY (7 Scenarios) ─────────────────────────────────────────
+  {
+    id: 'professional_c2_001',
+    category: 'professional-communication',
+    level: 'C2',
+    domain: 'crisis-management',
+    subCategory: 'Business Meetings',
+    title: 'Board-Level Briefing After a Major Service Outage',
+    role: 'VP of Reliability',
+    context: 'A four-hour payment outage affected 18% of enterprise customers. You are briefing an anxious executive board that demands immediate accountability.',
+    prompt: 'Deliver a composed executive briefing summarizing root cause without obscuring responsibility, detailing customer remediation, and defending a blameless structural fix over punitive scapegoating.',
+    objectives: [
+      'Project authoritative composure under executive pressure',
+      'Separate immediate customer trust repair from systemic engineering prevention',
+      'Reframe punitive impulses into accountable process reform',
+      'Commit to verifiable governance milestones'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'objection',
+        label: 'Board Pressure',
+        prompt: 'A board director demands: "Someone deployed an unreviewed configuration change. Why shouldn’t the responsible engineer face formal disciplinary action to set a standard?"'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Client Retention Probe',
+        prompt: 'The CEO asks: "Two flagship accounts are threatening to invoke SLA termination clauses this afternoon. What is your exact communication strategy for those calls?"'
+      }
+    ],
+    followUps: [
+      'A board director demands: "Someone deployed an unreviewed configuration change. Why shouldn’t the responsible engineer face formal disciplinary action to set a standard?"',
+      'The CEO asks: "Two flagship accounts are threatening to invoke SLA termination clauses this afternoon. What is your exact communication strategy for those calls?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'diplomatic',
+    expectedConcepts: ['outage', 'systemic', 'accountability', 'remediation', 'safeguard', 'trust'],
+    suggestedDuration: 210,
+    prepTime: 25,
+    vocabularySupport: ['systemic', 'culpability', 'remediation', 'safeguard']
+  },
+  {
+    id: 'professional_c2_002',
+    category: 'professional-communication',
+    level: 'C2',
+    domain: 'negotiation',
+    subCategory: 'Negotiations',
+    title: 'Multi-Party Vendor Contract Renegotiation',
+    role: 'Head of Strategic Procurement',
+    context: 'A critical cloud AI vendor has announced a surprise 40% renewal price hike with 45 days’ notice. Switching immediately is costly, yet accepting sets an unsustainable precedent.',
+    prompt: 'Open the renegotiation call with firm commercial leverage: acknowledge the partnership value, challenge the unilateral increase, and anchor multi-year or volume concessions.',
+    objectives: [
+      'Balance firmness with long-term relationship preservation',
+      'Deploy strategic framing around predictability and switching options',
+      'Handle pricing-tier counteroffers adroitly',
+      'Secure interim protections'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'objection',
+        label: 'Vendor Counter',
+        prompt: 'The vendor’s VP of Sales says: "Our underlying GPU costs rose significantly—everyone across the market is paying this rate now, and frankly migrating off our API would cost you six months of engineering."'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Concession Framing',
+        prompt: 'They offer: "If you sign a three-year lock-in today, we can cap the increase at 22%. Does that work?"'
+      }
+    ],
+    followUps: [
+      'The vendor’s VP of Sales says: "Our underlying GPU costs rose significantly—everyone across the market is paying this rate now, and frankly migrating off our API would cost you six months of engineering."',
+      'They offer: "If you sign a three-year lock-in today, we can cap the increase at 22%. Does that work?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'diplomatic',
+    expectedConcepts: ['renewal', 'leverage', 'predictability', 'migration', 'cap', 'concession'],
+    suggestedDuration: 210,
+    prepTime: 25,
+    vocabularySupport: ['unilateral', 'leverage', 'precedent', 'concession']
+  },
+  {
+    id: 'professional_c2_003',
+    category: 'professional-communication',
+    level: 'C2',
+    domain: 'ethics',
+    subCategory: 'Professional Disagreements',
+    title: 'Escalating an Ethical AI Concern Before Product Launch',
+    role: 'Principal Applied Scientist',
+    context: 'Pre-launch evaluation shows your company’s automated hiring screener exhibits subtle demographic bias against non-traditional career gaps, yet leadership wants to ship next week.',
+    prompt: 'Present your concern to the executive committee with rigor and precision, framing compliance, reputational, and moral exposure while offering a viable remediation path.',
+    objectives: [
+      'Communicate technical bias metrics clearly to executives',
+      'Avoid alarmist rhetoric while refusing to minimize risk',
+      'Counter commercial-urgency arguments credibly',
+      'Propose an actionable threshold for safe release'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'objection',
+        label: 'Commercial Pushback',
+        prompt: 'The Chief Revenue Officer argues: "Every human recruiter has unconscious bias too—our model is still more consistent than manual screening, and delaying costs us $2M in Q4 renewals."'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Decision Gate',
+        prompt: 'General Counsel asks: "What concrete threshold would give you sufficient confidence to sign off on a phased launch?"'
+      }
+    ],
+    followUps: [
+      'The Chief Revenue Officer argues: "Every human recruiter has unconscious bias too—our model is still more consistent than manual screening, and delaying costs us $2M in Q4 renewals."',
+      'General Counsel asks: "What concrete threshold would give you sufficient confidence to sign off on a phased launch?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'diplomatic',
+    expectedConcepts: ['bias', 'compliance', 'threshold', 'reputational', 'audit', 'remediation'],
+    suggestedDuration: 210,
+    prepTime: 30,
+    vocabularySupport: ['disparity', 'reputational', 'threshold', 'substantiate']
+  },
+  {
+    id: 'professional_c2_004',
+    category: 'professional-communication',
+    level: 'C2',
+    domain: 'leadership',
+    subCategory: 'Conflict Resolution',
+    title: 'Mediating Post-Merger Cultural & Architectural Friction',
+    role: 'Integration Director',
+    context: 'Six months after an acquisition, the legacy engineering group resents top-down mandates while the acquiring platform team views legacy practices as undisciplined.',
+    prompt: 'Address both leadership teams in a joint alignment session to defuse mutual stereotyping, establish shared engineering principles, and preserve high-value institutional knowledge.',
+    objectives: [
+      'Demonstrate balanced empathy for both organizational cultures',
+      'Reframe conflict around customer outcomes rather than pride',
+      'Handle pointed historical grievances tactfully',
+      'Establish joint decision criteria'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'objection',
+        label: 'Acquired Team Grievance',
+        prompt: 'An acquired principal engineer says: "‘Shared standards’ always translates to rewriting our profitable stack in your framework while our domain expertise gets ignored."'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Acquiring Team Concern',
+        prompt: 'The acquiring director counters: "Without unified deployment and security baselines, maintaining two architectures indefinitely doubles operational risk."'
+      }
+    ],
+    followUps: [
+      'An acquired principal engineer says: "‘Shared standards’ always translates to rewriting our profitable stack in your framework while our domain expertise gets ignored."',
+      'The acquiring director counters: "Without unified deployment and security baselines, maintaining two architectures indefinitely doubles operational risk."'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'diplomatic',
+    expectedConcepts: ['integration', 'autonomy', 'standards', 'expertise', 'risk', 'synthesis'],
+    suggestedDuration: 210,
+    prepTime: 25,
+    vocabularySupport: ['autonomy', 'converge', 'alienation', 'pragmatic']
+  },
+  {
+    id: 'professional_c2_005',
+    category: 'professional-communication',
+    level: 'C2',
+    domain: 'career',
+    subCategory: 'Job Interviews',
+    title: 'Executive Panel: Leading Through Ambiguity and Reorganization',
+    role: 'Director-Level Candidate',
+    context: 'You are interviewing for a senior director role during a period of shifting strategy and tightening budgets.',
+    prompt: 'Explain how you lead teams through strategic ambiguity—maintaining psychological safety, focus, and accountability when top-level priorities shift mid-quarter.',
+    objectives: [
+      'Articulate a mature leadership philosophy grounded in concrete practices',
+      'Balance transparency with protecting team focus',
+      'Respond crisply to skepticism about frequent pivots',
+      'Demonstrate executive poise'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'objection',
+        label: 'Panel Skepticism',
+        prompt: 'A panelist challenges you: "Transparently sharing leadership uncertainty often just amplifies anxiety and triggers attrition. Wouldn’t it be better to shield teams until everything is finalized?"'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Resource Constraint',
+        prompt: 'They ask: "How do you decide which ongoing initiatives to pause when executive priorities pivot without eroding morale among the owners of paused projects?"'
+      }
+    ],
+    followUps: [
+      'A panelist challenges you: "Transparently sharing leadership uncertainty often just amplifies anxiety and triggers attrition. Wouldn’t it be better to shield teams until everything is finalized?"',
+      'They ask: "How do you decide which ongoing initiatives to pause when executive priorities pivot without eroding morale among the owners of paused projects?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'professional',
+    expectedConcepts: ['ambiguity', 'transparency', 'priorities', 'morale', 'focus', 'accountability'],
+    suggestedDuration: 210,
+    prepTime: 25,
+    vocabularySupport: ['ambiguity', 'attrition', 'calibrate', 'candid']
+  },
+  {
+    id: 'professional_c2_006',
+    category: 'professional-communication',
+    level: 'C2',
+    domain: 'strategy',
+    subCategory: 'Presentations',
+    title: 'Justifying Long-Term Technical Debt Paydown to Investors',
+    role: 'Chief Technology Officer',
+    context: 'Quarterly growth slowed slightly while engineering dedicated 30% capacity to modernizing legacy billing infrastructure. Institutional stakeholders question the opportunity cost.',
+    prompt: 'Present the strategic case for infrastructural modernization in terms of enterprise risk, gross margin, and future product velocity.',
+    objectives: [
+      'Avoid overly granular technical jargon',
+      'Link architectural fragility directly to revenue risk and velocity',
+      'Defend capital allocation under short-term market pressure',
+      'Provide clear milestone metrics'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'objection',
+        label: 'Investor Pushback',
+        prompt: 'An institutional analyst pushes back: "Competitors are shipping flashy AI features every month while your team is refactoring invisible plumbing. Why shouldn’t the market penalize that?"'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'ROI Verification',
+        prompt: 'They ask: "Give us two leading indicators we can audit next quarter to confirm this infrastructure spend is actually accelerating delivery."'
+      }
+    ],
+    followUps: [
+      'An institutional analyst pushes back: "Competitors are shipping flashy AI features every month while your team is refactoring invisible plumbing. Why shouldn’t the market penalize that?"',
+      'They ask: "Give us two leading indicators we can audit next quarter to confirm this infrastructure spend is actually accelerating delivery."'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'professional',
+    expectedConcepts: ['velocity', 'infrastructure', 'margin', 'risk', 'indicators', 'modernization'],
+    suggestedDuration: 210,
+    prepTime: 25,
+    vocabularySupport: ['fragility', 'velocity', 'opportunity cost', 'compounding']
+  },
+  {
+    id: 'professional_c2_007',
+    category: 'professional-communication',
+    level: 'C2',
+    domain: 'management',
+    subCategory: 'Workplace Feedback',
+    title: 'Addressing Quiet Disengagement in a Senior Specialist',
+    role: 'VP of Engineering',
+    context: 'A veteran principal specialist who used to mentor peers and shape strategy has grown visibly detached after being passed over for a leadership promotion.',
+    prompt: 'Navigate a sensitive retention and alignment conversation that acknowledges disappointment candidly, explores mutually valued growth paths, and sets clear role expectations.',
+    objectives: [
+      'Show emotional intelligence without overpromising titles',
+      'Address unspoken resentment tactfully and directly',
+      'Co-design meaningful impact or transition options',
+      'Preserve mutual respect and clear standards'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'objection',
+        label: 'Candid Pushback',
+        prompt: 'The specialist responds: "Honestly, it feels like strategic influence here only goes to people managers, regardless of technical impact. Why should I invest extra effort if the ceiling is fixed?"'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Path Forward',
+        prompt: 'They ask: "If I stay on the individual-contributor track, what concrete decision authority changes starting next month?"'
+      }
+    ],
+    followUps: [
+      'The specialist responds: "Honestly, it feels like strategic influence here only goes to people managers, regardless of technical impact. Why should I invest extra effort if the ceiling is fixed?"',
+      'They ask: "If I stay on the individual-contributor track, what concrete decision authority changes starting next month?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'diplomatic',
+    expectedConcepts: ['influence', 'recognition', 'expectations', 'growth', 'authority', 'retention'],
+    suggestedDuration: 210,
+    prepTime: 25,
+    vocabularySupport: ['candid', 'disengagement', 'parity', 'autonomy']
+  }
+];
+
+
+
+/**
+ * FluentEdge Communication Lab — Explaining Complex Ideas Scenario Bank
+ * 15 Scenarios (8 C1 Advanced + 7 C2 Proficiency)
+ * Category: 'explaining-complex-ideas'
+ * Monologue component: evaluates Clarity, Coherence, Argumentation, and Audience Adaptation
+ * (Interaction = N/A, proportionally scaled to /25). Supports dynamic audience switching.
+ */
+const COMM_EXPLANATIONS = [
+  // ── C1 ADVANCED (8 Scenarios) ────────────────────────────────────────────
+  {
+    id: 'explain_c1_001',
+    category: 'explaining-complex-ideas',
+    level: 'C1',
+    domain: 'science-biology',
+    subCategory: 'Science for General Audience',
+    isMonologue: true,
+    title: 'How mRNA Vaccines Train the Immune System',
+    role: 'Science Communicator',
+    context: 'People often confuse mRNA vaccines with genetic modification. Your task is to explain clearly how mRNA teaches cells to recognize a virus without changing DNA.',
+    prompt: 'Explain how an mRNA vaccine works to the general public in clear, reassuring language using an everyday analogy.',
+    audiencePrompts: {
+      'general-public': 'Explain how an mRNA vaccine works to an adult with no biology background (or a curious 12-year-old), using an everyday analogy and reassuring clarity.',
+      'university-students': 'Explain the cellular mechanism of mRNA vaccination to undergraduate students outside biology, balancing accurate terminology with conceptual clarity.',
+      'subject-specialists': 'Summarize the translational delivery, innate immune adjuvanticity, and transient mRNA degradation dynamics for biomedical specialists.'
+    },
+    objectives: [
+      'Clarify the difference between temporary instructions (mRNA) and permanent DNA',
+      'Adapt vocabulary precision and analogies to the selected audience',
+      'Organize the explanation in a clean cause-and-effect sequence',
+      'Avoid unexplained jargon when addressing non-specialists'
+    ],
+    turns: [],
+    followUps: [],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability'],
+    registerProfile: 'explanatory',
+    expectedConcepts: ['instruction', 'protein', 'immune', 'cell', 'temporary', 'recipe', 'dna', 'antibody'],
+    suggestedDuration: 120,
+    prepTime: 20,
+    vocabularySupport: ['blueprint', 'temporary', 'mimic', 'harmless']
+  },
+  {
+    id: 'explain_c1_002',
+    category: 'explaining-complex-ideas',
+    level: 'C1',
+    domain: 'technology',
+    subCategory: 'Technical-to-Business',
+    isMonologue: true,
+    title: 'Why Technical Debt Slows Product Delivery',
+    role: 'Staff Software Engineer',
+    context: 'A non-technical operations director wonders why adding a seemingly small customer feature now takes three weeks instead of three days.',
+    prompt: 'Explain technical debt and why allocating engineering time to refactoring protects future delivery speed.',
+    audiencePrompts: {
+      'general-public': 'Explain technical debt to a non-technical business manager using an everyday building or kitchen analogy.',
+      'university-students': 'Explain how short-term engineering shortcuts compound maintenance cost and regression risk across software lifecycles.',
+      'subject-specialists': 'Present a systems-architecture rationale for prioritizing modular decoupling, automated test coverage, and architectural debt paydown.'
+    },
+    objectives: [
+      'Translate software architecture constraints into business outcomes',
+      'Explain compounding maintenance drag clearly',
+      'Frame refactoring as risk and velocity management rather than perfectionism',
+      'Keep explanations concrete and well-paced'
+    ],
+    turns: [],
+    followUps: [],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability'],
+    registerProfile: 'explanatory',
+    expectedConcepts: ['shortcut', 'maintenance', 'debt', 'speed', 'system', 'cost', 'delay'],
+    suggestedDuration: 120,
+    prepTime: 20,
+    vocabularySupport: ['compounding', 'bottleneck', 'fragile', 'workaround']
+  },
+  {
+    id: 'explain_c1_003',
+    category: 'explaining-complex-ideas',
+    level: 'C1',
+    domain: 'economics',
+    subCategory: 'Economics Made Accessible',
+    isMonologue: true,
+    title: 'How Central Bank Interest Rates Affect Everyday Inflation',
+    role: 'Financial Literacy Educator',
+    context: 'Many citizens see interest rate hikes in news headlines without understanding why higher borrowing costs are meant to cool rising grocery and rent prices.',
+    prompt: 'Explain the link between central bank interest rates, consumer borrowing, and inflation in clear, practical steps.',
+    audiencePrompts: {
+      'general-public': 'Explain why raising interest rates slows down rising prices to someone unfamiliar with economics, using concrete household examples.',
+      'university-students': 'Trace the monetary transmission mechanism from policy rate hikes through credit demand to aggregate inflation expectations.',
+      'subject-specialists': 'Assess the policy lag, demand-pull versus supply-shock asymmetry, and credibility anchoring in interest-rate tightening.'
+    },
+    objectives: [
+      'Show the logical chain from borrowing cost to spending and price pressure',
+      'Acknowledge why rate hikes feel painful in the short term',
+      'Calibrate economic terminology to the selected audience',
+      'Deliver a structured explanation within roughly two minutes'
+    ],
+    turns: [],
+    followUps: [],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability'],
+    registerProfile: 'explanatory',
+    expectedConcepts: ['interest', 'borrowing', 'spending', 'prices', 'inflation', 'credit', 'demand'],
+    suggestedDuration: 120,
+    prepTime: 20,
+    vocabularySupport: ['cool down', 'borrowing', 'purchasing power', 'trade-off']
+  },
+  {
+    id: 'explain_c1_004',
+    category: 'explaining-complex-ideas',
+    level: 'C1',
+    domain: 'climate-science',
+    subCategory: 'Science for General Audience',
+    isMonologue: true,
+    title: 'Climate Feedback Loops Explained Clearly',
+    role: 'Environmental Science Presenter',
+    context: 'Listeners often assume global warming increases evenly in a straight line. You need to explain why melting Arctic ice accelerates warming further.',
+    prompt: 'Explain what a positive climate feedback loop is using the ice-albedo effect in plain, vivid language.',
+    audiencePrompts: {
+      'general-public': 'Explain the Arctic ice feedback loop to a general audience or school group using a simple light-and-heat comparison.',
+      'university-students': 'Explain positive radiative feedback loops using Arctic sea-ice loss, surface albedo decline, and ocean heat absorption.',
+      'subject-specialists': 'Analyze non-linear amplification mechanisms in Arctic amplification, contrasting albedo feedback with Planck and lapse-rate feedbacks.'
+    },
+    objectives: [
+      'Clarify why "positive feedback" means self-reinforcing rather than beneficial',
+      'Contrast how white ice reflects heat versus how dark ocean absorbs it',
+      'Maintain conceptual accuracy without overwhelming listeners',
+      'Conclude cleanly with why early action matters'
+    ],
+    turns: [],
+    followUps: [],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability'],
+    registerProfile: 'explanatory',
+    expectedConcepts: ['reflect', 'absorb', 'ice', 'ocean', 'loop', 'heat', 'amplify'],
+    suggestedDuration: 120,
+    prepTime: 20,
+    vocabularySupport: ['reflect', 'absorb', 'self-reinforcing', 'accelerate']
+  },
+  {
+    id: 'explain_c1_005',
+    category: 'explaining-complex-ideas',
+    level: 'C1',
+    domain: 'technology-security',
+    subCategory: 'Technical-to-Business',
+    isMonologue: true,
+    title: 'Zero-Trust Cybersecurity for Executive Stakeholders',
+    role: 'Information Security Architect',
+    context: 'Senior executives ask why staff still face extra verification checks even when connected inside the corporate office network.',
+    prompt: 'Explain the core principle of zero-trust security ("never trust, always verify") and why perimeter firewalls alone are obsolete.',
+    audiencePrompts: {
+      'general-public': 'Explain zero-trust security to office employees using a building keycard or airport checkpoint analogy.',
+      'university-students': 'Contrast traditional castle-and-moat perimeter security with identity-centric zero-trust architecture in cloud environments.',
+      'subject-specialists': 'Outline micro-segmentation, continuous session risk scoring, and least-privilege token validation in zero-trust deployment.'
+    },
+    objectives: [
+      'Demystify why remote cloud apps dissolved the old office perimeter',
+      'Reassure listeners that verification protects data rather than distrusting staff',
+      'Use concrete scenarios instead of acronym soup',
+      'Maintain executive clarity'
+    ],
+    turns: [],
+    followUps: [],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability'],
+    registerProfile: 'explanatory',
+    expectedConcepts: ['verify', 'perimeter', 'access', 'device', 'identity', 'cloud', 'risk'],
+    suggestedDuration: 120,
+    prepTime: 20,
+    vocabularySupport: ['perimeter', 'checkpoint', 'compromise', 'verify']
+  },
+  {
+    id: 'explain_c1_006',
+    category: 'explaining-complex-ideas',
+    level: 'C1',
+    domain: 'psychology',
+    subCategory: 'Academic Summary',
+    isMonologue: true,
+    title: 'Choice Architecture and Nudge Theory in Public Design',
+    role: 'Behavioral Policy Advisor',
+    context: 'A city council is debating whether changing default pension enrollment or cafeteria food placement manipulates citizens or simply improves choices.',
+    prompt: 'Summarize how "nudges" and default options shape human decisions while preserving freedom of choice.',
+    audiencePrompts: {
+      'general-public': 'Explain how defaults and layout design gently guide everyday decisions without banning options, using familiar examples.',
+      'university-students': 'Summarize Thaler and Sunstein’s libertarian paternalism and contrast automatic enrollment nudges with explicit mandates.',
+      'subject-specialists': 'Evaluate behavioral choice architecture, heterogeneity in default-stickiness, and ethical boundaries between nudging and sludge.'
+    },
+    objectives: [
+      'Define choice architecture concisely with an intuitive example',
+      'Explain why "no neutral design" exists in menus, forms, or apps',
+      'Address the ethical boundary between helpful defaults and manipulation',
+      'Structure explanation with signposted steps'
+    ],
+    turns: [],
+    followUps: [],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability'],
+    registerProfile: 'explanatory',
+    expectedConcepts: ['default', 'choice', 'nudge', 'freedom', 'design', 'habit', 'decision'],
+    suggestedDuration: 120,
+    prepTime: 20,
+    vocabularySupport: ['default', 'opt-out', 'subtle', 'autonomy']
+  },
+  {
+    id: 'explain_c1_007',
+    category: 'explaining-complex-ideas',
+    level: 'C1',
+    domain: 'ai-computing',
+    subCategory: 'Technical-to-Business',
+    isMonologue: true,
+    title: 'Why Large Language Models "Hallucinate" Plausible Errors',
+    role: 'Applied AI Lead',
+    context: 'A legal team assumed an AI assistant checks facts like a search engine and was surprised when it invented a non-existent case citation.',
+    prompt: 'Explain in plain terms why predictive language models generate fluent falsehoods and how human verification remains essential.',
+    audiencePrompts: {
+      'general-public': 'Explain why AI chatbots sometimes invent convincing-sounding facts, comparing next-word prediction to an eager improviser.',
+      'university-students': 'Distinguish probabilistic next-token prediction from factual database retrieval and explain how retrieval-augmented grounding reduces errors.',
+      'subject-specialists': 'Examine calibration mismatches between autoregressive likelihood maximization, epistemic uncertainty, and post-training sycophancy.'
+    },
+    objectives: [
+      'Contrast statistical word prediction with verified factual lookup',
+      'Explain why fluency masks uncertainty',
+      'Recommend practical safeguards tailored to the listener',
+      'Stay accurate without exaggerating or anthropomorphizing AI'
+    ],
+    turns: [],
+    followUps: [],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability'],
+    registerProfile: 'explanatory',
+    expectedConcepts: ['predict', 'pattern', 'fact', 'fluent', 'verify', 'database', 'plausible'],
+    suggestedDuration: 120,
+    prepTime: 20,
+    vocabularySupport: ['predict', 'plausible', 'improvise', 'grounding']
+  },
+  {
+    id: 'explain_c1_008',
+    category: 'explaining-complex-ideas',
+    level: 'C1',
+    domain: 'neuroscience',
+    subCategory: 'Science for General Audience',
+    isMonologue: true,
+    title: 'Neuroplasticity: How Adult Brains Still Rewire Through Practice',
+    role: 'Learning Scientist',
+    context: 'Adult learners frequently tell themselves they are "too old" to master complex skills or languages because brain development ends in youth.',
+    prompt: 'Explain neuroplasticity in motivating, scientifically accurate language and show what sustained practice physically changes in the brain.',
+    audiencePrompts: {
+      'general-public': 'Explain how adult brains form stronger pathways through repeated practice using a forest-trail or muscle metaphor.',
+      'university-students': 'Explain activity-dependent synaptic strengthening, myelination, and why spaced retrieval outperforms passive cramming.',
+      'subject-specialists': 'Discuss long-term potentiation, structural dendritic remodeling, and attentional neuromodulators governing adult cortical plasticity.'
+    },
+    objectives: [
+      'Debunk the myth of a fixed adult brain honestly without overpromising',
+      'Connect biological adaptation to deliberate effort and feedback',
+      'Match conceptual granularity to the audience',
+      'Deliver a tight, memorable takeaway'
+    ],
+    turns: [],
+    followUps: [],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability'],
+    registerProfile: 'explanatory',
+    expectedConcepts: ['pathway', 'connection', 'practice', 'rewire', 'synapse', 'skill', 'adapt'],
+    suggestedDuration: 120,
+    prepTime: 20,
+    vocabularySupport: ['pathway', 'strengthen', 'deliberate', 'adaptable']
+  },
+
+  // ── C2 PROFICIENCY (7 Scenarios) ─────────────────────────────────────────
+  {
+    id: 'explain_c2_001',
+    category: 'explaining-complex-ideas',
+    level: 'C2',
+    domain: 'genetics',
+    subCategory: 'Science for General Audience',
+    isMonologue: true,
+    title: 'CRISPR Gene Editing: Promise, Precision, and Limits',
+    role: 'Bioethics & Genetics Fellow',
+    context: 'A public science festival asks you to demystify CRISPR without reducing it to "designer babies" headlines or dense molecular biology.',
+    prompt: 'Explain how CRISPR finds and edits target DNA sequences, and distinguish somatic therapies from heritable editing in under two minutes.',
+    audiencePrompts: {
+      'general-public': 'Explain how CRISPR works to a curious layperson (or teenager) using a word-processor "find-and-replace" analogy while clarifying safety limits.',
+      'university-students': 'Explain Cas9 guide-RNA targeting, double-strand repair pathways, and the ethical divide between somatic and germline editing.',
+      'subject-specialists': 'Compare prime editing and base editing against canonical Cas9 cleavage regarding off-target indels and delivery bottlenecks.'
+    },
+    objectives: [
+      'Use an exact, non-misleading analogy for targeting and editing',
+      'Draw a sharp distinction between treating one patient and altering future generations',
+      'Acknowledge off-target risks candidly',
+      'Maintain effortless precision within the two-minute window'
+    ],
+    turns: [],
+    followUps: [],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability'],
+    registerProfile: 'explanatory',
+    expectedConcepts: ['guide', 'target', 'dna', 'cut', 'repair', 'patient', 'off-target'],
+    suggestedDuration: 120,
+    prepTime: 25,
+    vocabularySupport: ['targeted', 'heritable', 'somatic', 'unintended']
+  },
+  {
+    id: 'explain_c2_002',
+    category: 'explaining-complex-ideas',
+    level: 'C2',
+    domain: 'economics',
+    subCategory: 'Economics Made Accessible',
+    isMonologue: true,
+    title: 'Moral Hazard in Financial Bailouts and Insurance',
+    role: 'Economic Policy Analyst',
+    context: 'Voters are frustrated when large banks take excessive risks expecting taxpayer rescues, yet remain unclear on why regulators still hesitate to let systemic banks collapse.',
+    prompt: 'Explain moral hazard clearly using an everyday example, then show why policymakers face a genuine dilemma during financial crises.',
+    audiencePrompts: {
+      'general-public': 'Explain moral hazard to someone unfamiliar with economics using a straightforward car-insurance or safety-net example.',
+      'university-students': 'Analyze asymmetric risk-bearing in "too big to fail" institutions and how bail-in rules attempt to contain moral hazard.',
+      'subject-specialists': 'Evaluate time-inconsistency in ex-ante no-bailout pledges versus ex-post systemic contagion containment under Basel liquidity rules.'
+    },
+    objectives: [
+      'Define moral hazard as distorted incentives when downside risk is shielded',
+      'Preserve balanced nuance on why inaction also carries systemic harm',
+      'Keep terminology transparent to the target audience',
+      'Deliver a crisp policy synthesis'
+    ],
+    turns: [],
+    followUps: [],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability'],
+    registerProfile: 'explanatory',
+    expectedConcepts: ['risk', 'incentive', 'shield', 'loss', 'consequence', 'bailout', 'dilemma'],
+    suggestedDuration: 120,
+    prepTime: 25,
+    vocabularySupport: ['incentive', 'downside', 'insulate', 'contagion']
+  },
+  {
+    id: 'explain_c2_003',
+    category: 'explaining-complex-ideas',
+    level: 'C2',
+    domain: 'physics-computing',
+    subCategory: '2-Minute Rapid Brief',
+    isMonologue: true,
+    title: 'Quantum Computing Without Mysticism',
+    role: 'Quantum Research Strategist',
+    context: 'Board members think quantum computers will immediately replace laptops and solve every problem overnight.',
+    prompt: 'Explain superposition and interference intuitively in under two minutes, clarifying which narrow problem classes actually speed up.',
+    audiencePrompts: {
+      'general-public': 'Explain why quantum computers are not just "faster laptops" using an intuitive wave or maze-search comparison for curious non-scientists.',
+      'university-students': 'Explain qubit superposition, constructive/destructive wave interference, and why quantum advantage applies mainly to factoring, chemistry, and optimization.',
+      'subject-specialists': 'Differentiate physical qubit coherence budgets, fault-tolerant surface-code overhead, and realistic NISQ versus fault-tolerant horizons.'
+    },
+    objectives: [
+      'Dispel the myth that quantum computers simply test every answer in parallel and pick one magically',
+      'Use wave interference or specialized-tool metaphors accurately',
+      'State concrete boundaries of classical versus quantum strength',
+      'Maintain compact two-minute pacing'
+    ],
+    turns: [],
+    followUps: [],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability'],
+    registerProfile: 'explanatory',
+    expectedConcepts: ['qubit', 'wave', 'cancel', 'amplify', 'classical', 'chemistry', 'specialized'],
+    suggestedDuration: 120,
+    prepTime: 25,
+    vocabularySupport: ['interference', 'specialized', 'amplify', 'fragile']
+  },
+  {
+    id: 'explain_c2_004',
+    category: 'explaining-complex-ideas',
+    level: 'C2',
+    domain: 'epistemology',
+    subCategory: 'Academic Summary',
+    isMonologue: true,
+    title: 'Echo Chambers vs. Epistemic Bubbles Online',
+    role: 'Media Philosophy Lecturer',
+    context: 'Commentators routinely call every polarized online group an "echo chamber," even though philosopher C. Thi Nguyen distinguishes two very different failure modes.',
+    prompt: 'Summarize the distinction between an epistemic bubble (accidental omission) and an echo chamber (active distrust of outsiders) for your chosen audience.',
+    audiencePrompts: {
+      'general-public': 'Explain the difference between simply missing outside voices and being taught to distrust outsiders, using clear social examples.',
+      'university-students': 'Summarize C. Thi Nguyen’s distinction between epistemic bubbles and echo chambers and explain why counter-evidence backfires in the latter.',
+      'subject-specialists': 'Examine social-epistemic insularity, preemptive testimonial discrediting, and why exposure interventions diverge across both structures.'
+    },
+    objectives: [
+      'Clarify the structural difference cleanly without academic obscurity',
+      'Explain why "bursting a bubble" fails to cure an echo chamber',
+      'Illustrate with realistic civic or media examples',
+      'Adapt philosophical register precisely to the audience'
+    ],
+    turns: [],
+    followUps: [],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability'],
+    registerProfile: 'explanatory',
+    expectedConcepts: ['omit', 'distrust', 'outsider', 'evidence', 'filter', 'source', 'trust'],
+    suggestedDuration: 120,
+    prepTime: 25,
+    vocabularySupport: ['omission', 'insulate', 'discredit', 'counterproductive']
+  },
+  {
+    id: 'explain_c2_005',
+    category: 'explaining-complex-ideas',
+    level: 'C2',
+    domain: 'distributed-systems',
+    subCategory: 'Technical-to-Business',
+    isMonologue: true,
+    title: 'Data Consistency vs. Uptime Under Network Failures (CAP Trade-off)',
+    role: 'Principal Systems Architect',
+    context: 'Product executives want global offices to see instant updates everywhere with zero downtime, even when undersea fiber cables temporarily drop packets.',
+    prompt: 'Explain why a distributed system split by a network outage must choose between showing potentially stale data or pausing updates.',
+    audiencePrompts: {
+      'general-public': 'Explain why two disconnected bank branches or ticket desks must choose between pausing sales or risking a double booking.',
+      'university-students': 'Explain the CAP trade-off under network partitions, contrasting strong linearizable consistency with high availability and eventual convergence.',
+      'subject-specialists': 'Evaluate PACELC latency-consistency trade-offs in normal operation versus partition tolerance for multi-region consensus state.'
+    },
+    objectives: [
+      'Make an abstract distributed-systems theorem intuitive via real-world conflict',
+      'Avoid blaming engineers for a physical law of information propagation',
+      'Frame the choice as a business-risk decision per feature',
+      'Adapt jargon rigorously to audience tier'
+    ],
+    turns: [],
+    followUps: [],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability'],
+    registerProfile: 'explanatory',
+    expectedConcepts: ['split', 'sync', 'stale', 'pause', 'consistent', 'available', 'trade-off'],
+    suggestedDuration: 120,
+    prepTime: 25,
+    vocabularySupport: ['out-of-sync', 'pause', 'double-booking', 'trade-off']
+  },
+  {
+    id: 'explain_c2_006',
+    category: 'explaining-complex-ideas',
+    level: 'C2',
+    domain: 'political-philosophy',
+    subCategory: 'Academic Summary',
+    isMonologue: true,
+    title: 'John Rawls’s "Veil of Ignorance" as a Fairness Test',
+    role: 'Civic Ethics Educator',
+    context: 'Tax and healthcare debates often stall because participants unconsciously defend rules benefiting their own income bracket or health status.',
+    prompt: 'Explain John Rawls’s "veil of ignorance" thought experiment clearly and apply it to one modern social rule.',
+    audiencePrompts: {
+      'general-public': 'Explain the "veil of ignorance" to an everyday listener using the "you cut the cake, someone else picks first" intuition.',
+      'university-students': 'Explain Rawls’s original position, veil of ignorance, and difference principle as a test for just institutional design.',
+      'subject-specialists': 'Analyze maximin rationality in Rawls’s original position alongside Sen’s capability-based critique of transcendental institutionalism.'
+    },
+    objectives: [
+      'Convey the thought experiment swiftly and memorably',
+      'Connect abstract fairness reasoning to a tangible civic policy',
+      'Show why self-interest behind uncertainty yields protective minimums',
+      'Match conceptual density to audience'
+    ],
+    turns: [],
+    followUps: [],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability'],
+    registerProfile: 'explanatory',
+    expectedConcepts: ['fairness', 'position', 'birth', 'rule', 'vulnerable', 'design', 'blind'],
+    suggestedDuration: 120,
+    prepTime: 25,
+    vocabularySupport: ['impartial', 'privilege', 'lottery', 'baseline']
+  },
+  {
+    id: 'explain_c2_007',
+    category: 'explaining-complex-ideas',
+    level: 'C2',
+    domain: 'macroeconomics',
+    subCategory: '2-Minute Rapid Brief',
+    isMonologue: true,
+    title: 'Comparative Advantage vs. Supply-Chain Resilience',
+    role: 'Global Trade Advisor',
+    context: 'Lawmakers are torn between cheap global specialization and costly domestic manufacturing of critical semiconductors and medicines.',
+    prompt: 'Explain comparative advantage in accessible terms, then explain why geopolitical shocks complicate pure efficiency optimization—all under two minutes.',
+    audiencePrompts: {
+      'general-public': 'Explain why countries specialize even when one could make everything, using an intuitive partnership example, then explain the risk when crises hit.',
+      'university-students': 'Contrast Ricardian opportunity-cost gains from trade with concentration risk and strategic industrial redundancy.',
+      'subject-specialists': 'Reconcile Ricardo-Viner factor specificity and efficiency frontiers with endogenous geopolitical tail-risk pricing in critical supply chains.'
+    },
+    objectives: [
+      'Clarify opportunity cost rather than absolute skill',
+      'Integrate efficiency and resilience without ideological oversimplification',
+      'Keep transitions razor-sharp within a two-minute brief',
+      'Calibrate register cleanly for the target listener'
+    ],
+    turns: [],
+    followUps: [],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability'],
+    registerProfile: 'explanatory',
+    expectedConcepts: ['opportunity', 'specialize', 'cost', 'resilience', 'shock', 'efficiency', 'balance'],
+    suggestedDuration: 120,
+    prepTime: 25,
+    vocabularySupport: ['opportunity cost', 'specialize', 'redundancy', 'vulnerability']
+  }
+];
+
+
+
+/**
+ * FluentEdge Communication Lab — Spontaneous Communication Scenario Bank
+ * 20 Scenarios (10 C1 Advanced + 10 C2 Proficiency)
+ * Category: 'spontaneous-communication'
+ * Note: Follow-up turns remain hidden until the learner submits the prior turn.
+ */
+const COMM_SPONTANEOUS = [
+  // ── C1 ADVANCED (10 Scenarios) ───────────────────────────────────────────
+  {
+    id: 'spontaneous_c1_001',
+    category: 'spontaneous-communication',
+    level: 'C1',
+    domain: 'workplace',
+    subCategory: 'Challenging Objections',
+    hideFollowUps: true,
+    title: 'AI Productivity vs Critical-Thinking Erosion',
+    role: 'Innovation Panel Speaker',
+    context: 'You have just argued in a town-hall Q&A that generative AI boosts workplace productivity across knowledge teams.',
+    prompt: 'State briefly why AI elevates day-to-day workplace productivity, then prepare to handle live audience follow-ups.',
+    objectives: [
+      'Respond coherently without advance script',
+      'Directly confront unexpected objections',
+      'Provide balanced qualification under time pressure',
+      'Maintain logical progression across sudden shifts'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'objection',
+        label: 'Unexpected Objection',
+        prompt: 'An audience member challenges you immediately: "But doesn’t AI also create cognitive dependency and erode employees’ critical-thinking abilities over time?"'
+      },
+      {
+        id: 't2',
+        type: 'pivot',
+        label: 'Sudden Direction Shift',
+        prompt: 'Before you finish, the moderator pivots: "And if junior staff never struggle through manual drafting, who will have the judgment to audit AI outputs ten years from now?"'
+      }
+    ],
+    followUps: [
+      'An audience member challenges you immediately: "But doesn’t AI also create cognitive dependency and erode employees’ critical-thinking abilities over time?"',
+      'Before you finish, the moderator pivots: "And if junior staff never struggle through manual drafting, who will have the judgment to audit AI outputs ten years from now?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'professional',
+    expectedConcepts: ['productivity', 'dependency', 'critical thinking', 'judgment', 'training'],
+    suggestedDuration: 120,
+    prepTime: 10,
+    vocabularySupport: ['dependency', 'discernment', 'complacency', 'oversight']
+  },
+  {
+    id: 'spontaneous_c1_002',
+    category: 'spontaneous-communication',
+    level: 'C1',
+    domain: 'management',
+    subCategory: 'Incomplete Information',
+    hideFollowUps: true,
+    title: 'Making an Interim Decision With Incomplete Data',
+    role: 'Operations Duty Lead',
+    context: 'Customer support reports a sudden spike in checkout failures, but analytics dashboards are delayed by 40 minutes and engineering hasn’t isolated the cause yet.',
+    prompt: 'A director asks you on a live call whether to roll back yesterday’s release immediately or wait for clearer telemetry. Give your initial recommendation.',
+    objectives: [
+      'State assumptions explicitly when facts are missing',
+      'Balance cost of inaction against cost of rollback',
+      'Adapt swiftly when partial new info arrives',
+      'Communicate decisive next steps calmly'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'clarification',
+        label: 'New Partial Update',
+        prompt: 'Mid-call update: "Support just clarified that failures only affect mobile Safari users in Europe, not desktop checkouts. Does that change your call?"'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Accountability Follow-Up',
+        prompt: 'The director asks: "What exact message should customer support send affected European users in the next ten minutes?"'
+      }
+    ],
+    followUps: [
+      'Mid-call update: "Support just clarified that failures only affect mobile Safari users in Europe, not desktop checkouts. Does that change your call?"',
+      'The director asks: "What exact message should customer support send affected European users in the next ten minutes?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'professional',
+    expectedConcepts: ['incomplete', 'rollback', 'risk', 'impact', 'telemetry', 'communicate'],
+    suggestedDuration: 120,
+    prepTime: 10,
+    vocabularySupport: ['provisional', 'isolate', 'containment', 'transparent']
+  },
+  {
+    id: 'spontaneous_c1_003',
+    category: 'spontaneous-communication',
+    level: 'C1',
+    domain: 'public-speaking',
+    subCategory: 'Ambiguous Questions',
+    hideFollowUps: true,
+    title: 'Handling an Ambiguous, Loaded Question',
+    role: 'Conference Guest Speaker',
+    context: 'After your talk on urban sustainability, an attendee asks a vague, emotionally charged question.',
+    prompt: 'Respond to this opening question from the floor: "Isn’t all this green policy just making life harder for ordinary people while big corporations do whatever they want?"',
+    objectives: [
+      'Clarify and unpack the ambiguity constructively',
+      'Acknowledge legitimate fairness concerns without accepting false premises',
+      'Bridge back to constructive solutions',
+      'Handle follow-up pressure smoothly'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'follow-up',
+        label: 'Pointed Follow-Up',
+        prompt: 'The attendee presses: "Give me one concrete policy that doesn’t raise household energy or commuting bills right now."'
+      },
+      {
+        id: 't2',
+        type: 'pivot',
+        label: 'Moderator Pivot',
+        prompt: 'The moderator asks: "To wrap up, how should city planners communicate trade-offs more honestly so voters don’t feel blindsided?"'
+      }
+    ],
+    followUps: [
+      'The attendee presses: "Give me one concrete policy that doesn’t raise household energy or commuting bills right now."',
+      'The moderator asks: "To wrap up, how should city planners communicate trade-offs more honestly so voters don’t feel blindsided?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'diplomatic',
+    expectedConcepts: ['fairness', 'households', 'corporations', 'policy', 'trade-off', 'costs'],
+    suggestedDuration: 120,
+    prepTime: 10,
+    vocabularySupport: ['regressive', 'subsidy', 'equitable', 'transparent']
+  },
+  {
+    id: 'spontaneous_c1_004',
+    category: 'spontaneous-communication',
+    level: 'C1',
+    domain: 'client-relations',
+    subCategory: 'Clarification Requests',
+    hideFollowUps: true,
+    title: 'Clarifying a Misunderstood Technical Proposal',
+    role: 'Lead Consultant',
+    context: 'In a steering committee meeting, a client executive visibly frowns after misinterpreting your recommendation to migrate legacy databases in phases.',
+    prompt: 'The executive says: "Wait—are you telling me we’ll be running two incompatible systems for a year and paying double licensing?" Clarify your proposal immediately.',
+    objectives: [
+      'Diagnose and correct the misunderstanding without condescension',
+      'Explain the phased mechanism concisely',
+      'Reassure on cost and transition control',
+      'Handle a sudden scope constraint'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'clarification',
+        label: 'Follow-Up Clarification',
+        prompt: 'They ask: "Okay, then what happens to historical reporting during the transition window if half the data moves first?"'
+      },
+      {
+        id: 't2',
+        type: 'objection',
+        label: 'Budget Surprise',
+        prompt: 'Finance adds: "We also just learned our Q3 budget freeze starts two weeks earlier than planned. Can phase one still hold?"'
+      }
+    ],
+    followUps: [
+      'They ask: "Okay, then what happens to historical reporting during the transition window if half the data moves first?"',
+      'Finance adds: "We also just learned our Q3 budget freeze starts two weeks earlier than planned. Can phase one still hold?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'professional',
+    expectedConcepts: ['clarify', 'phased', 'reporting', 'cost', 'transition', 'budget'],
+    suggestedDuration: 120,
+    prepTime: 10,
+    vocabularySupport: ['parallel', 'decommission', 'synchronize', 'contingent']
+  },
+  {
+    id: 'spontaneous_c1_005',
+    category: 'spontaneous-communication',
+    level: 'C1',
+    domain: 'media',
+    subCategory: 'Sudden Changes in Direction',
+    hideFollowUps: true,
+    title: 'Live Podcast Pivot: From Education to Mental Health',
+    role: 'Invited Researcher',
+    context: 'You prepared to discuss digital literacy in schools on a live radio/podcast interview, when the host abruptly pivots to adolescent smartphone bans.',
+    prompt: 'Respond to the host’s opening prompt: "Many schools are banning smartphones entirely this year—do you support full bans during school hours?"',
+    objectives: [
+      'Adapt smoothly to an unexpected topic angle',
+      'Deliver a structured, nuanced answer on the spot',
+      'Address enforcement and equity follow-ups',
+      'Bridge cleanly back to digital literacy'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'pivot',
+        label: 'Parent Caller Pivot',
+        prompt: 'A parent calls in: "Bans don’t fix anything if kids spend five hours online the second they get home. Isn’t school policy irrelevant without regulating platforms?"'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Closing Rapid Prompt',
+        prompt: 'The host gives you 30 seconds: "What is the single most practical habit families and schools can align on tomorrow?"'
+      }
+    ],
+    followUps: [
+      'A parent calls in: "Bans don’t fix anything if kids spend five hours online the second they get home. Isn’t school policy irrelevant without regulating platforms?"',
+      'The host gives you 30 seconds: "What is the single most practical habit families and schools can align on tomorrow?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'academic',
+    expectedConcepts: ['smartphones', 'attention', 'schools', 'parents', 'platforms', 'habits'],
+    suggestedDuration: 120,
+    prepTime: 10,
+    vocabularySupport: ['compulsive', 'enforcement', 'literacy', 'boundaries']
+  },
+  {
+    id: 'spontaneous_c1_006',
+    category: 'spontaneous-communication',
+    level: 'C1',
+    domain: 'ethics',
+    subCategory: 'Unexpected Follow-Ups',
+    hideFollowUps: true,
+    title: 'Defending Open-Source AI Models Under Scrutiny',
+    role: 'Open-Science Advocate',
+    context: 'You are speaking at a tech meetup advocating for open-weights AI research to prevent corporate monopolies.',
+    prompt: 'Briefly state why open-weights AI strengthens scientific transparency and competition.',
+    objectives: [
+      'Articulate clear open-science benefits',
+      'Address dual-use misuse objections without dismissing risk',
+      'Propose pragmatic guardrails spontaneously'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'objection',
+        label: 'Security Objection',
+        prompt: 'A cybersecurity researcher interrupts: "Once weights are downloadable, bad actors can strip safety fine-tuning in an afternoon. Doesn’t openness irreversibly lower the barrier to harm?"'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Threshold Question',
+        prompt: 'They press: "At what capability threshold would you agree a model should NOT be released openly?"'
+      }
+    ],
+    followUps: [
+      'A cybersecurity researcher interrupts: "Once weights are downloadable, bad actors can strip safety fine-tuning in an afternoon. Doesn’t openness irreversibly lower the barrier to harm?"',
+      'They press: "At what capability threshold would you agree a model should NOT be released openly?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'academic',
+    expectedConcepts: ['open', 'security', 'audit', 'misuse', 'threshold', 'monopoly'],
+    suggestedDuration: 120,
+    prepTime: 10,
+    vocabularySupport: ['dual-use', 'irreversible', 'threshold', 'transparency']
+  },
+  {
+    id: 'spontaneous_c1_007',
+    category: 'spontaneous-communication',
+    level: 'C1',
+    domain: 'workplace',
+    subCategory: 'Unexpected Follow-Ups',
+    hideFollowUps: true,
+    title: 'Impromptu Pitch Adjustment After Competitor News',
+    role: 'Product Manager',
+    context: 'Five minutes before your internal pitch for a new subscription tier, a major competitor announces an identical feature for free.',
+    prompt: 'Deliver your adapted opening pitch acknowledging the competitor’s move and explaining why your proposal remains differentiated.',
+    objectives: [
+      'Acknowledge external disruption without panic',
+      'Reframe differentiation around value rather than price alone',
+      'Respond crisply to skeptical executive questions'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'objection',
+        label: 'Skeptical Executive',
+        prompt: 'An executive asks: "Why would anyone pay for our tier when the competitor just made the headline feature free this morning?"'
+      },
+      {
+        id: 't2',
+        type: 'pivot',
+        label: 'Timeline Shift',
+        prompt: 'They add: "If we have to pivot messaging today, should we delay launch by two weeks or ship as scheduled?"'
+      }
+    ],
+    followUps: [
+      'An executive asks: "Why would anyone pay for our tier when the competitor just made the headline feature free this morning?"',
+      'They add: "If we have to pivot messaging today, should we delay launch by two weeks or ship as scheduled?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'professional',
+    expectedConcepts: ['competitor', 'differentiation', 'value', 'pricing', 'launch', 'customers'],
+    suggestedDuration: 120,
+    prepTime: 10,
+    vocabularySupport: ['differentiation', 'commodity', 'retention', 'reposition']
+  },
+  {
+    id: 'spontaneous_c1_008',
+    category: 'spontaneous-communication',
+    level: 'C1',
+    domain: 'society',
+    subCategory: 'Challenging Objections',
+    hideFollowUps: true,
+    title: 'Mandatory Voting Debate',
+    role: 'Civic Engagement Panelist',
+    context: 'During a civic seminar, you suggest mandatory voting with a "none of the above" option could improve democratic legitimacy.',
+    prompt: 'Explain concisely why compulsory voting could broaden political representation.',
+    objectives: [
+      'State an accessible civic rationale',
+      'Address individual-liberty objections cleanly',
+      'Handle apathy and informed-voter follow-ups'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'objection',
+        label: 'Liberty Objection',
+        prompt: 'A participant counters: "Forcing uninterested citizens to vote just increases random or uninformed ballots—and isn’t choosing NOT to vote a protected form of political expression?"'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Practical Alternative',
+        prompt: 'They follow up: "Would making election day a national holiday and expanding automatic registration achieve better results without coercion?"'
+      }
+    ],
+    followUps: [
+      'A participant counters: "Forcing uninterested citizens to vote just increases random or uninformed ballots—and isn’t choosing NOT to vote a protected form of political expression?"',
+      'They follow up: "Would making election day a national holiday and expanding automatic registration achieve better results without coercion?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'academic',
+    expectedConcepts: ['voting', 'turnout', 'coercion', 'representation', 'expression', 'registration'],
+    suggestedDuration: 120,
+    prepTime: 10,
+    vocabularySupport: ['legitimacy', 'coercion', 'apathy', 'turnout']
+  },
+  {
+    id: 'spontaneous_c1_009',
+    category: 'spontaneous-communication',
+    level: 'C1',
+    domain: 'tourism',
+    subCategory: 'Incomplete Information',
+    hideFollowUps: true,
+    title: 'Evaluating Overtourism Fees on the Spot',
+    role: 'Municipal Tourism Advisor',
+    context: 'A city mayor asks during a live radio interview whether tourist entry taxes actually curb overcrowding or merely turn historic cities into luxury enclaves.',
+    prompt: 'Give your initial take on tourist entry fees as a crowd-management tool.',
+    objectives: [
+      'Address effectiveness and equity side-by-side',
+      'Respond directly when pressed on missing revenue data',
+      'Suggest complementary non-price measures'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'objection',
+        label: 'Equity Challenge',
+        prompt: 'The host challenges you: "A €10 fee doesn’t deter wealthy cruise passengers at all, while pricing out regional families. Isn’t it purely symbolic?"'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Alternative Mechanism',
+        prompt: 'They ask: "What alternative—timed entry caps, housing limits, or off-peak incentives—actually protects local residents?"'
+      }
+    ],
+    followUps: [
+      'The host challenges you: "A €10 fee doesn’t deter wealthy cruise passengers at all, while pricing out regional families. Isn’t it purely symbolic?"',
+      'They ask: "What alternative—timed entry caps, housing limits, or off-peak incentives—actually protects local residents?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'diplomatic',
+    expectedConcepts: ['tourism', 'fee', 'overcrowding', 'residents', 'equity', 'housing'],
+    suggestedDuration: 120,
+    prepTime: 10,
+    vocabularySupport: ['deterrent', 'gentrification', 'revenue', 'sustainable']
+  },
+  {
+    id: 'spontaneous_c1_010',
+    category: 'spontaneous-communication',
+    level: 'C1',
+    domain: 'education',
+    subCategory: 'Clarification Requests',
+    hideFollowUps: true,
+    title: 'Defending Continuous Assessment Over High-Stakes Exams',
+    role: 'Academic Dean',
+    context: 'Parents and alumni are questioning a proposal to replace single final exams with portfolio and project-based evaluation.',
+    prompt: 'Explain why continuous multi-modal assessment reflects deeper learning than a single three-hour final exam.',
+    objectives: [
+      'Explain pedagogical reasoning clearly',
+      'Address grading subjectivity and AI cheating concerns spontaneously',
+      'Propose reliable moderation checks'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'objection',
+        label: 'Alumni Objection',
+        prompt: 'An alumnus replies: "At least a supervised final exam proves the student actually did the work themselves. Doesn’t take-home continuous assessment invite effortless AI outsourcing?"'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Workload Probe',
+        prompt: 'A faculty member adds: "And who has the hours to grade four iterative drafts per student?"'
+      }
+    ],
+    followUps: [
+      'An alumnus replies: "At least a supervised final exam proves the student actually did the work themselves. Doesn’t take-home continuous assessment invite effortless AI outsourcing?"',
+      'A faculty member adds: "And who has the hours to grade four iterative drafts per student?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'academic',
+    expectedConcepts: ['assessment', 'exams', 'integrity', 'workload', 'feedback', 'verification'],
+    suggestedDuration: 120,
+    prepTime: 10,
+    vocabularySupport: ['formative', 'integrity', 'standardized', 'moderation']
+  },
+
+  // ── C2 PROFICIENCY (10 Scenarios) ────────────────────────────────────────
+  {
+    id: 'spontaneous_c2_001',
+    category: 'spontaneous-communication',
+    level: 'C2',
+    domain: 'philosophy',
+    subCategory: 'Ambiguous Questions',
+    hideFollowUps: true,
+    title: 'Can "Objective Neutrality" Exist in Platform Moderation?',
+    role: 'Digital Trust Fellow',
+    context: 'During an unscripted panel, a moderator puts a deliberately paradoxical question to you.',
+    prompt: 'Respond immediately: "If leaving harmful content up is a value choice and taking it down is a value choice, isn’t ‘platform neutrality’ a contradiction in terms?"',
+    objectives: [
+      'Deconstruct the premise with conceptual precision',
+      'Distinguish procedural neutrality from content neutrality',
+      'Navigate rapid counter-questions without losing coherence'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'objection',
+        label: 'Rapid Counter',
+        prompt: 'A panelist counters: "Calling rules ‘procedural’ just hides political preferences behind legalistic jargon—who writes the procedures?"'
+      },
+      {
+        id: 't2',
+        type: 'pivot',
+        label: 'Scale Dilemma',
+        prompt: 'The moderator pivots: "And when automated classifiers make 100 million moderation calls daily, does democratic oversight become practically impossible?"'
+      }
+    ],
+    followUps: [
+      'A panelist counters: "Calling rules ‘procedural’ just hides political preferences behind legalistic jargon—who writes the procedures?"',
+      'The moderator pivots: "And when automated classifiers make 100 million moderation calls daily, does democratic oversight become practically impossible?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'academic',
+    expectedConcepts: ['neutrality', 'procedural', 'governance', 'values', 'oversight', 'scale'],
+    suggestedDuration: 135,
+    prepTime: 10,
+    vocabularySupport: ['procedural', 'premise', 'normative', 'arbitrary']
+  },
+  {
+    id: 'spontaneous_c2_002',
+    category: 'spontaneous-communication',
+    level: 'C2',
+    domain: 'economics',
+    subCategory: 'Incomplete Information',
+    hideFollowUps: true,
+    title: 'Live Central Bank Commentary Under Ambiguous Inflation Signals',
+    role: 'Chief Economist (Media Interview)',
+    context: 'Headline inflation unexpectedly ticked up 0.3% while unemployment also edged higher, creating conflicting stagflation-lite signals.',
+    prompt: 'The anchor asks live on air: "Should policymakers hike rates to crush inflation or cut rates to cushion jobs?" Give a disciplined, non-evasive response.',
+    objectives: [
+      'Acknowledge genuine data uncertainty cleanly',
+      'Explain competing policy transmission lags lucidly',
+      'Avoid vague hedging while refusing false certainty'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'clarification',
+        label: 'Data Caveat',
+        prompt: 'The anchor adds: "Breaking detail—the uptick came almost entirely from temporary shipping disruptions rather than wage growth. How does that shift your weighting?"'
+      },
+      {
+        id: 't2',
+        type: 'objection',
+        label: 'Credibility Challenge',
+        prompt: 'They press: "Even if it’s supply-driven, if households expect higher inflation and demand bigger raises, doesn’t delaying action risk unanchoring expectations?"'
+      }
+    ],
+    followUps: [
+      'The anchor adds: "Breaking detail—the uptick came almost entirely from temporary shipping disruptions rather than wage growth. How does that shift your weighting?"',
+      'They press: "Even if it’s supply-driven, if households expect higher inflation and demand bigger raises, doesn’t delaying action risk unanchoring expectations?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'professional',
+    expectedConcepts: ['inflation', 'rates', 'supply', 'expectations', 'credibility', 'uncertainty'],
+    suggestedDuration: 135,
+    prepTime: 10,
+    vocabularySupport: ['transitory', 'expectations', 'transmission', 'calibrate']
+  },
+  {
+    id: 'spontaneous_c2_003',
+    category: 'spontaneous-communication',
+    level: 'C2',
+    domain: 'ethics',
+    subCategory: 'Challenging Objections',
+    hideFollowUps: true,
+    title: 'Longevity Science and Intergenerational Equity',
+    role: 'Bioethics Panelist',
+    context: 'You argued in brief remarks that cellular aging research could dramatically cut chronic healthcare burdens.',
+    prompt: 'Summarize in 2–3 sentences why targeting biological aging is fundamentally a preventive medicine goal.',
+    objectives: [
+      'Frame longevity scientifically rather than sensationally',
+      'Confront wealth-gap and demographic stagnation objections head-on',
+      'Synthesize policy safeguards spontaneously'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'objection',
+        label: 'Inequality Objection',
+        prompt: 'A sociologist challenges you: "In practice, expensive longevity therapies will grant billionaires extra healthy decades while widening social and political stagnation. Aren’t we engineering biological caste?"'
+      },
+      {
+        id: 't2',
+        type: 'pivot',
+        label: 'Generational Shift',
+        prompt: 'Moderator asks: "And if people work until 90, how do younger generations advance into leadership and housing?"'
+      }
+    ],
+    followUps: [
+      'A sociologist challenges you: "In practice, expensive longevity therapies will grant billionaires extra healthy decades while widening social and political stagnation. Aren’t we engineering biological caste?"',
+      'Moderator asks: "And if people work until 90, how do younger generations advance into leadership and housing?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'academic',
+    expectedConcepts: ['aging', 'inequality', 'healthspan', 'access', 'generational', 'mobility'],
+    suggestedDuration: 135,
+    prepTime: 10,
+    vocabularySupport: ['healthspan', 'stratification', 'stagnation', 'equitable']
+  },
+  {
+    id: 'spontaneous_c2_004',
+    category: 'spontaneous-communication',
+    level: 'C2',
+    domain: 'governance',
+    subCategory: 'Sudden Changes in Direction',
+    hideFollowUps: true,
+    title: 'Emergency Sovereign Debt & Climate Swap Diplomacy',
+    role: 'International Development Envoy',
+    context: 'You expected to discuss standard trade tariffs, when a journalist pivots to debt-for-nature swaps for climate-vulnerable island nations.',
+    prompt: 'Respond to the pivot: "Critics call debt-for-nature swaps ‘green neocolonialism’ that lets rich creditors dictate domestic land policy. What is your view?"',
+    objectives: [
+      'Acknowledge sovereignty sensitivities candidly',
+      'Explain structural conditions that make swaps fair vs exploitative',
+      'Handle follow-up fiscal skepticism smoothly'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'objection',
+        label: 'Fiscal Skepticism',
+        prompt: 'Another reporter asks: "Even when locally led, these swaps often restructure only a tiny fraction of debt while transaction fees enrich financial intermediaries. Are they just PR?"'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Design Principle',
+        prompt: 'They ask: "What single contractual clause would make debt-for-climate swaps genuinely transformative rather than cosmetic?"'
+      }
+    ],
+    followUps: [
+      'Another reporter asks: "Even when locally led, these swaps often restructure only a tiny fraction of debt while transaction fees enrich financial intermediaries. Are they just PR?"',
+      'They ask: "What single contractual clause would make debt-for-climate swaps genuinely transformative rather than cosmetic?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'diplomatic',
+    expectedConcepts: ['sovereignty', 'debt', 'climate', 'creditors', 'scale', 'governance'],
+    suggestedDuration: 135,
+    prepTime: 10,
+    vocabularySupport: ['sovereignty', 'concession', 'intermediary', 'cosmetic']
+  },
+  {
+    id: 'spontaneous_c2_005',
+    category: 'spontaneous-communication',
+    level: 'C2',
+    domain: 'technology',
+    subCategory: 'Clarification Requests',
+    hideFollowUps: true,
+    title: 'Parliamentary Inquiry on Synthetic Media Watermarking',
+    role: 'Expert Witness',
+    context: 'A parliamentary committee is drafting an emergency bill requiring invisible cryptographic watermarks on all AI-generated images and video.',
+    prompt: 'A committee chair asks: "If mandatory watermarking solves synthetic election deception cleanly, why are technical experts warning against relying on it?"',
+    objectives: [
+      'Explain technical fragility of watermarking in accessible legal terms',
+      'Avoid sounding dismissive of the committee’s protective intent',
+      'Pivot to layered provenance and authentication solutions'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'clarification',
+        label: 'Legislative Probe',
+        prompt: 'A member asks: "Wait—are you saying criminals can simply strip watermarks off, meaning only law-abiding companies comply?"'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Alternative Mandate',
+        prompt: 'They ask: "Then what enforceable obligation SHOULD this bill mandate instead?"'
+      }
+    ],
+    followUps: [
+      'A member asks: "Wait—are you saying criminals can simply strip watermarks off, meaning only law-abiding companies comply?"',
+      'They ask: "Then what enforceable obligation SHOULD this bill mandate instead?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'professional',
+    expectedConcepts: ['watermark', 'provenance', 'adversarial', 'authentication', 'compliance', 'law'],
+    suggestedDuration: 135,
+    prepTime: 10,
+    vocabularySupport: ['cryptographic', 'fragile', 'provenance', 'circumvent']
+  },
+  {
+    id: 'spontaneous_c2_006',
+    category: 'spontaneous-communication',
+    level: 'C2',
+    domain: 'culture',
+    subCategory: 'Ambiguous Questions',
+    hideFollowUps: true,
+    title: 'Algorithmic Taste and Cultural Homogenization',
+    role: 'Cultural Critic (Q&A)',
+    context: 'After a lecture on streaming platforms, a student asks whether personalization makes culture more diverse or eerily uniform.',
+    prompt: 'Answer immediately: "If algorithms give everyone hyper-niche recommendations tailored to their exact mood, why do people say culture feels more standardized than ever?"',
+    objectives: [
+      'Resolve the apparent paradox cleanly',
+      'Cite concrete mechanisms (engagement loops, thumbnail conformity, risk-averse commissioning)',
+      'Handle an optimistic counter-perspective gracefully'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'objection',
+        label: 'Counter-Perspective',
+        prompt: 'Another student pushes back: "Wait—non-English series and independent bedroom musicians reach global audiences today that legacy studio executives would never have greenlit!"'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Synthesis Prompt',
+        prompt: 'They ask: "So is algorithmic curation liberating creators or quietly disciplining them into predictable formats?"'
+      }
+    ],
+    followUps: [
+      'Another student pushes back: "Wait—non-English series and independent bedroom musicians reach global audiences today that legacy studio executives would never have greenlit!"',
+      'They ask: "So is algorithmic curation liberating creators or quietly disciplining them into predictable formats?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'academic',
+    expectedConcepts: ['niche', 'uniformity', 'algorithms', 'creators', 'formats', 'distribution'],
+    suggestedDuration: 135,
+    prepTime: 10,
+    vocabularySupport: ['paradox', 'homogenize', 'commissioning', 'aesthetic']
+  },
+  {
+    id: 'spontaneous_c2_007',
+    category: 'spontaneous-communication',
+    level: 'C2',
+    domain: 'law',
+    subCategory: 'Challenging Objections',
+    hideFollowUps: true,
+    title: 'Right to Be Forgotten vs Historical Record',
+    role: 'Privacy & Media Law Scholar',
+    context: 'You are debating whether individuals should be entitled to have accurate but outdated minor legal or personal records de-indexed from search engines.',
+    prompt: 'Open with your core stance on balancing personal rehabilitation against public archival integrity.',
+    objectives: [
+      'Articulate nuanced proportionality criteria',
+      'Respond swiftly to memory-hole / censorship objections',
+      'Distinguish search discoverability from erasing primary archives'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'objection',
+        label: 'Press Freedom Objection',
+        prompt: 'An investigative editor objects: "Letting individuals scrub true historical facts from search visibility sanitizes public figures’ pasts and weakens accountability. Where does it stop?"'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'AI Training Twist',
+        prompt: 'A technologist adds: "Even if search engines de-index a link, large language models already absorbed it into static weights—is the ‘right to be forgotten’ technically obsolete?"'
+      }
+    ],
+    followUps: [
+      'An investigative editor objects: "Letting individuals scrub true historical facts from search visibility sanitizes public figures’ pasts and weakens accountability. Where does it stop?"',
+      'A technologist adds: "Even if search engines de-index a link, large language models already absorbed it into static weights—is the ‘right to be forgotten’ technically obsolete?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'academic',
+    expectedConcepts: ['privacy', 'archive', 'proportionality', 'accountability', 'public interest', 'de-index'],
+    suggestedDuration: 135,
+    prepTime: 10,
+    vocabularySupport: ['rehabilitation', 'proportionality', 'discoverability', 'inviolable']
+  },
+  {
+    id: 'spontaneous_c2_008',
+    category: 'spontaneous-communication',
+    level: 'C2',
+    domain: 'workplace',
+    subCategory: 'Incomplete Information',
+    hideFollowUps: true,
+    title: 'Sudden Restructuring Question in an All-Hands Meeting',
+    role: 'Division Director',
+    context: 'Rumors of a competitor merger and internal budget cuts have leaked online minutes before your monthly team all-hands.',
+    prompt: 'An employee asks on the live Q&A: "Are layoffs coming to our division next quarter, and are we cancelling the Platform V2 project?" Respond honestly without speculating.',
+    objectives: [
+      'Model calm transparency under uncertainty',
+      'Distinguish verified facts from unconfirmed rumors',
+      'Handle follow-up frustration without corporate evasion'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'objection',
+        label: 'Follow-Up Frustration',
+        prompt: 'An engineer follows up sharply: "Saying ‘nothing is finalized’ is what leadership always says two weeks before layoffs. What concrete commitment can you make today?"'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Focus Question',
+        prompt: 'A team lead asks: "What should managers tell teams to prioritize this week so people aren’t paralyzed by rumor?"'
+      }
+    ],
+    followUps: [
+      'An engineer follows up sharply: "Saying ‘nothing is finalized’ is what leadership always says two weeks before layoffs. What concrete commitment can you make today?"',
+      'A team lead asks: "What should managers tell teams to prioritize this week so people aren’t paralyzed by rumor?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'diplomatic',
+    expectedConcepts: ['transparency', 'rumor', 'commitment', 'priorities', 'uncertainty', 'trust'],
+    suggestedDuration: 135,
+    prepTime: 10,
+    vocabularySupport: ['candid', 'speculation', 'paralyze', 'commitment']
+  },
+  {
+    id: 'spontaneous_c2_009',
+    category: 'spontaneous-communication',
+    level: 'C2',
+    domain: 'science',
+    subCategory: 'Sudden Changes in Direction',
+    hideFollowUps: true,
+    title: 'Replication Crisis and Public Trust in Science',
+    role: 'Science Policy Commentator',
+    context: 'You are discussing a retracted high-profile psychology study when the interviewer abruptly challenges the entire peer-review enterprise.',
+    prompt: 'Respond to the interviewer’s opening challenge: "If half of published studies fail replication, why should taxpayers trust scientific consensus on major policies?"',
+    objectives: [
+      'Distinguish self-correcting methodology from individual study error',
+      'Explain publication bias transparently without undermining science',
+      'Address institutional incentive reform spontaneously'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'objection',
+        label: 'Incentive Probe',
+        prompt: 'The interviewer presses: "Isn’t the real culprit the ‘publish or perish’ academic career ladder that rewards flashy anomalies over boring replication?"'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Reform Question',
+        prompt: 'They ask: "Name one structural reform—pre-registration, open data, or funding lotteries—that would restore rigor fastest."'
+      }
+    ],
+    followUps: [
+      'The interviewer presses: "Isn’t the real culprit the ‘publish or perish’ academic career ladder that rewards flashy anomalies over boring replication?"',
+      'They ask: "Name one structural reform—pre-registration, open data, or funding lotteries—that would restore rigor fastest."'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'academic',
+    expectedConcepts: ['replication', 'consensus', 'incentives', 'bias', 'rigor', 'transparency'],
+    suggestedDuration: 135,
+    prepTime: 10,
+    vocabularySupport: ['replication', 'anomaly', 'incentive', 'methodology']
+  },
+  {
+    id: 'spontaneous_c2_010',
+    category: 'spontaneous-communication',
+    level: 'C2',
+    domain: 'urbanism',
+    subCategory: 'Clarification Requests',
+    hideFollowUps: true,
+    title: 'Housing Density vs Neighborhood Preservation',
+    role: 'Urban Policy Debate Guest',
+    context: 'During a city-council hearing, you advocated rezoning single-family transit corridors for mid-rise apartments.',
+    prompt: 'Briefly defend why transit-oriented housing density lowers both rents and carbon emissions.',
+    objectives: [
+      'State clear supply and climate logic',
+      'Respond gracefully to luxury-development skepticism',
+      'Clarify affordability safeguards on the fly'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'objection',
+        label: 'Resident Skepticism',
+        prompt: 'A resident objects: "Every new apartment tower built near transit starts at luxury rents and pushes out long-time tenants. How does building expensive units help working families?"'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Infrastructure Probe',
+        prompt: 'A councillor adds: "And if density doubles overnight, who pays for the overcrowded schools, transit cars, and water mains?"'
+      }
+    ],
+    followUps: [
+      'A resident objects: "Every new apartment tower built near transit starts at luxury rents and pushes out long-time tenants. How does building expensive units help working families?"',
+      'A councillor adds: "And if density doubles overnight, who pays for the overcrowded schools, transit cars, and water mains?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'diplomatic',
+    expectedConcepts: ['density', 'affordability', 'supply', 'transit', 'displacement', 'infrastructure'],
+    suggestedDuration: 135,
+    prepTime: 10,
+    vocabularySupport: ['displacement', 'inclusionary', 'capacity', 'zoning']
+  }
+];
+
+
+
+/**
+ * FluentEdge Communication Lab — Persuasion & Rhetoric Scenario Bank
+ * 15 Scenarios (8 C1 Advanced + 7 C2 Proficiency)
+ * Category: 'persuasion-rhetoric'
+ * Trains learners WHEN and WHY to deploy Concession, Qualification, Reframing,
+ * Diplomatic Disagreement, Synthesis, and Evidence-Based Persuasion.
+ */
+const COMM_PERSUASION = [
+  // ── C1 ADVANCED (8 Scenarios) ────────────────────────────────────────────
+  {
+    id: 'persuasion_c1_001',
+    category: 'persuasion-rhetoric',
+    level: 'C1',
+    domain: 'workplace-policy',
+    subCategory: 'Proposal Persuasion',
+    title: 'Winning Executive Backing for a 4-Day Deep-Work Pilot',
+    role: 'Operations Strategy Lead',
+    context: 'You are pitching a 90-day pilot for compressed four-day workweeks to skeptical finance executives worried about client responsiveness.',
+    prompt: 'Present your pilot proposal using a clear concession to operational risks, qualified scope boundaries, and measurable outcome metrics.',
+    rhetoricalStrategies: ['Concession', 'Qualification', 'Evidence-Based Persuasion'],
+    objectives: [
+      'Concede upfront where continuous coverage genuinely matters',
+      'Qualify the proposal as a reversible, metric-gated trial rather than a permanent mandate',
+      'Reframe hours worked around measurable output and retention savings',
+      'Respond calmly to skeptic pushback without exaggerating claims'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'objection',
+        label: 'CFO Skepticism',
+        prompt: 'The CFO objects: "Clients pay us for five-day availability. If key account managers are offline on Fridays, won’t competitors win deals on responsiveness alone?"'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Success Threshold',
+        prompt: 'The COO asks: "Suppose productivity stays flat after two months, neither rising nor falling. Under what clear criteria would you extend versus terminate the pilot?"'
+      }
+    ],
+    followUps: [
+      'The CFO objects: "Clients pay us for five-day availability. If key account managers are offline on Fridays, won’t competitors win deals on responsiveness alone?"',
+      'The COO asks: "Suppose productivity stays flat after two months, neither rising nor falling. Under what clear criteria would you extend versus terminate the pilot?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'diplomatic',
+    expectedConcepts: ['pilot', 'coverage', 'metric', 'output', 'reversible', 'concede', 'retention'],
+    suggestedDuration: 180,
+    prepTime: 25,
+    vocabularySupport: ['pilot', 'staggered', 'benchmark', 'conditional']
+  },
+  {
+    id: 'persuasion_c1_002',
+    category: 'persuasion-rhetoric',
+    level: 'C1',
+    domain: 'urban-policy',
+    subCategory: 'Emotional Objection Handling',
+    title: 'De-escalating Opposition to Pedestrian-Only Historic Streets',
+    role: 'City Mobility Coordinator',
+    context: 'At a tense neighborhood town hall, small shopkeepers shout that banning cars from Market Street will ruin their livelihoods within months.',
+    prompt: 'Respond to store owners’ fears by validating their stake empathetically, reframing the debate around foot-traffic survival, and offering concrete transition support.',
+    rhetoricalStrategies: ['Concession', 'Reframing', 'Evidence-Based Persuasion'],
+    objectives: [
+      'Validate legitimate fears about delivery access and initial disruption',
+      'Reframe street access from passing cars to dwelling pedestrians',
+      'Cite comparable empirical case studies cautiously without patronizing locals',
+      'Avoid combative or dismissive phrasing under emotional pressure'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'objection',
+        label: 'Emotionally Charged Store Owner',
+        prompt: 'A bakery owner interrupts angrily: "Consultants don’t pay my rent! My elderly customers drive right up to my door—take away parking and you close my family business!"'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Compromise Request',
+        prompt: 'A neighborhood association rep asks: "Would you support keeping early-morning delivery windows and adjacent disability parking bays before making the change permanent?"'
+      }
+    ],
+    followUps: [
+      'A bakery owner interrupts angrily: "Consultants don’t pay my rent! My elderly customers drive right up to my door—take away parking and you close my family business!"',
+      'A neighborhood association rep asks: "Would you support keeping early-morning delivery windows and adjacent disability parking bays before making the change permanent?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'diplomatic',
+    expectedConcepts: ['accessibility', 'foot-traffic', 'delivery', 'concern', 'transition', 'evidence'],
+    suggestedDuration: 180,
+    prepTime: 25,
+    vocabularySupport: ['livelihood', 'compromise', 'dwell time', 'reassurance']
+  },
+  {
+    id: 'persuasion_c1_003',
+    category: 'persuasion-rhetoric',
+    level: 'C1',
+    domain: 'education',
+    subCategory: 'Defending Controversial Position',
+    title: 'Curbing Smartphone Distraction in Secondary Schools',
+    role: 'School Board Trustee',
+    context: 'Parents and teachers are split over whether to mandate locked pouches for student phones throughout the school day.',
+    prompt: 'Make a persuasive case for bell-to-bell phone-free classrooms while acknowledging parental safety concerns and qualifying exceptions cleanly.',
+    rhetoricalStrategies: ['Concession', 'Qualification', 'Diplomatic Disagreement'],
+    objectives: [
+      'Acknowledge parents’ need for emergency contact without ridiculing it',
+      'Qualify medical or accessibility exemptions explicitly',
+      'Persuade using attention-fragmentation and social-equity evidence',
+      'Disagree diplomatically with "teach digital self-control on their own" claims'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'counterargument',
+        label: 'Parent Representative',
+        prompt: 'A parent argues: "Locking phones away creates anxiety during emergencies and deprives teens of practice managing distractions responsibly before college."'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Teacher Union Question',
+        prompt: 'A teacher asks: "How do we enforce this consistently without turning classroom teachers into full-time phone police?"'
+      }
+    ],
+    followUps: [
+      'A parent argues: "Locking phones away creates anxiety during emergencies and deprives teens of practice managing distractions responsibly before college."',
+      'A teacher asks: "How do we enforce this consistently without turning classroom teachers into full-time phone police?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'diplomatic',
+    expectedConcepts: ['attention', 'emergency', 'exemption', 'enforcement', 'focus', 'concede'],
+    suggestedDuration: 180,
+    prepTime: 20,
+    vocabularySupport: ['attention span', 'exemption', 'proportional', 'consistent']
+  },
+  {
+    id: 'persuasion_c1_004',
+    category: 'persuasion-rhetoric',
+    level: 'C1',
+    domain: 'sustainability',
+    subCategory: 'Negotiating Competing Interests',
+    title: 'Aligning Sales and Sustainability Teams on Greener Packaging',
+    role: 'Product Packaging Manager',
+    context: 'Switching to compostable packaging cuts plastic waste by 60%, but raises unit costs by 4%—which the Sales VP fears will hurt quarterly competitiveness.',
+    prompt: 'Persuade both Marketing and Finance toward a phased packaging transition by balancing brand upside with cost containment.',
+    rhetoricalStrategies: ['Synthesis', 'Concession', 'Reframing'],
+    objectives: [
+      'Recognize Sales’ margin pressure explicitly before pitching upside',
+      'Reframe cost as customer retention and upcoming regulatory compliance',
+      'Synthesize an incremental rollout targeting flagship SKUs first',
+      'Handle price-elasticity pushback pragmatically'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'objection',
+        label: 'VP of Sales Pushback',
+        prompt: 'The Sales VP pushes back: "Consumers claim they want green packaging in surveys, yet at checkout they still pick whichever option is 50 cents cheaper."'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Supply Chain Caveat',
+        prompt: 'Operations adds: "If compostable materials spoil faster in humid warehouses, our returns could wipe out any environmental gain. How do we prevent that?"'
+      }
+    ],
+    followUps: [
+      'The Sales VP pushes back: "Consumers claim they want green packaging in surveys, yet at checkout they still pick whichever option is 50 cents cheaper."',
+      'Operations adds: "If compostable materials spoil faster in humid warehouses, our returns could wipe out any environmental gain. How do we prevent that?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'professional',
+    expectedConcepts: ['margin', 'phased', 'regulation', 'spoilage', 'synthesis', 'trade-off'],
+    suggestedDuration: 180,
+    prepTime: 25,
+    vocabularySupport: ['unit cost', 'phased rollout', 'differentiate', 'shelf life']
+  },
+  {
+    id: 'persuasion_c1_005',
+    category: 'persuasion-rhetoric',
+    level: 'C1',
+    domain: 'critique',
+    subCategory: 'Identifying Argument Weaknesses',
+    title: 'Critiquing a Flawed "Return-to-Office Boosts Culture" Memo',
+    role: 'People Analytics Lead',
+    context: 'Leadership circulated a memo claiming five-day office attendance guarantees innovation based solely on a single survey at one peer firm.',
+    prompt: 'Diplomatically expose the logical gaps in the memo—correlation vs. causation and survivor bias—while proposing a stronger hybrid model.',
+    rhetoricalStrategies: ['Diplomatic Disagreement', 'Qualification', 'Evidence-Based Persuasion'],
+    objectives: [
+      'Acknowledge what in-person mentorship genuinely achieves',
+      'Pinpoint methodological weaknesses politely without humiliating the author',
+      'Distinguish intentional collaboration days from commuting for solo calls',
+      'Propose structured anchor days as a constructive alternative'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'objection',
+        label: 'Author Defensiveness',
+        prompt: 'The memo’s sponsor replies stiffly: "Are you suggesting senior executives’ decades of observing office energy mean nothing without a statistical study?"'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Alternative Request',
+        prompt: 'The CEO asks: "Fine—if a blanket five-day rule is blunt, what concrete hybrid rule actually preserves onboarding for new hires?"'
+      }
+    ],
+    followUps: [
+      'The memo’s sponsor replies stiffly: "Are you suggesting senior executives’ decades of observing office energy mean nothing without a statistical study?"',
+      'The CEO asks: "Fine—if a blanket five-day rule is blunt, what concrete hybrid rule actually preserves onboarding for new hires?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'diplomatic',
+    expectedConcepts: ['correlation', 'mentorship', 'anchor', 'evidence', 'observation', 'attrition'],
+    suggestedDuration: 180,
+    prepTime: 25,
+    vocabularySupport: ['anecdotal', 'anchor days', 'intentional', 'nuance']
+  },
+  {
+    id: 'persuasion_c1_006',
+    category: 'persuasion-rhetoric',
+    level: 'C1',
+    domain: 'healthcare',
+    subCategory: 'Proposal Persuasion',
+    title: 'Funding Preventive Community Clinics Over Hospital Expansion',
+    role: 'Public Health Strategist',
+    context: 'A regional budget committee prefers funding shiny new hospital wings rather than neighborhood diabetes and blood-pressure clinics.',
+    prompt: 'Persuade committee members to reallocate 20% of capital toward preventive clinics by reframing short-term visibility against downstream emergency costs.',
+    rhetoricalStrategies: ['Reframing', 'Evidence-Based Persuasion', 'Concession'],
+    objectives: [
+      'Concede the urgency of emergency bed capacity right now',
+      'Reframe prevention as protecting existing hospital capacity from overload',
+      'Ground claims in downstream hospital admission reductions',
+      'Present a balanced funding split rather than an all-or-nothing stance'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'counterargument',
+        label: 'Immediate Crisis Objection',
+        prompt: 'A councilmember objects: "Ambulances are waiting outside ERs today. Preventive clinics take five years to show impact—how do I defend shifting funds now?"'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Accountability Follow-Up',
+        prompt: 'The chair asks: "What 12-month milestone would prove those community clinics are genuinely relieving ER pressure?"'
+      }
+    ],
+    followUps: [
+      'A councilmember objects: "Ambulances are waiting outside ERs today. Preventive clinics take five years to show impact—how do I defend shifting funds now?"',
+      'The chair asks: "What 12-month milestone would prove those community clinics are genuinely relieving ER pressure?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'diplomatic',
+    expectedConcepts: ['preventive', 'capacity', 'readmission', 'split', 'milestone', 'downstream'],
+    suggestedDuration: 180,
+    prepTime: 25,
+    vocabularySupport: ['downstream', 'reallocate', 'triage', 'readmission']
+  },
+  {
+    id: 'persuasion_c1_007',
+    category: 'persuasion-rhetoric',
+    level: 'C1',
+    domain: 'tech-governance',
+    subCategory: 'Diplomatic Disagreement',
+    title: 'Slowing Down an Unaudited Automated Hiring Rollout',
+    role: 'Talent Governance Lead',
+    context: 'Recruiting leadership wants to deploy an off-the-shelf AI video-screening vendor next Monday to cut screening backlogs by half.',
+    prompt: 'Persuade leadership to insert a four-week bias audit before launch—using concession, legal-risk framing, and a fast validation path.',
+    rhetoricalStrategies: ['Concession', 'Reframing', 'Qualification'],
+    objectives: [
+      'Affirm the recruiting team’s crushing workload and speed goal',
+      'Reframe a four-week audit as liability insurance rather than red tape',
+      'Qualify a parallel manual-check pilot so screening doesn’t stall',
+      'Respond constructively to commercial urgency'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'objection',
+        label: 'Hiring Manager Urgency',
+        prompt: 'The VP of Talent pushes back: "The vendor assured us their model was trained fairly, and we have 40 open engineering roles waiting right now."'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Scope Negotiation',
+        prompt: 'Legal asks: "Could we limit the tool strictly to scheduling and keyword matching this month while auditing scoring separately?"'
+      }
+    ],
+    followUps: [
+      'The VP of Talent pushes back: "The vendor assured us their model was trained fairly, and we have 40 open engineering roles waiting right now."',
+      'Legal asks: "Could we limit the tool strictly to scheduling and keyword matching this month while auditing scoring separately?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'professional',
+    expectedConcepts: ['backlog', 'audit', 'bias', 'parallel', 'vendor', 'liability', 'safe'],
+    suggestedDuration: 180,
+    prepTime: 20,
+    vocabularySupport: ['disparate impact', 'safeguard', 'expedite', 'shadow mode']
+  },
+  {
+    id: 'persuasion_c1_008',
+    category: 'persuasion-rhetoric',
+    level: 'C1',
+    domain: 'culture-research',
+    subCategory: 'Proposal Persuasion',
+    title: 'Convincing Donors to Fund Basic Curiosity Science Alongside Applied Tech',
+    role: 'Research Foundation Director',
+    context: 'Philanthropists want every research grant tied to a commercial product within three years, squeezing out foundational curiosity-driven inquiry.',
+    prompt: 'Make a persuasive case for dedicating 30% of grant capital to foundational research by tracing historical breakthroughs without dismissing applied urgency.',
+    rhetoricalStrategies: ['Synthesis', 'Evidence-Based Persuasion', 'Reframing'],
+    objectives: [
+      'Honor donors’ desire for measurable human impact',
+      'Illustrate how applied breakthroughs depend on earlier basic science',
+      'Propose a balanced 70/30 portfolio synthesis',
+      'Counter "unproductive ivory-tower spending" critiques crisply'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'counterargument',
+        label: 'Impact-First Donor',
+        prompt: 'A major donor replies: "Taxpayers and charities fund real cures, not open-ended papers nobody reads for twenty years."'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Portfolio Governance',
+        prompt: 'Another trustee asks: "How do you prevent long-horizon basic grants from turning into zero-accountability slush funds?"'
+      }
+    ],
+    followUps: [
+      'A major donor replies: "Taxpayers and charities fund real cures, not open-ended papers nobody reads for twenty years."',
+      'Another trustee asks: "How do you prevent long-horizon basic grants from turning into zero-accountability slush funds?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'diplomatic',
+    expectedConcepts: ['foundational', 'applied', 'pipeline', 'portfolio', 'peer-review', 'long-term'],
+    suggestedDuration: 180,
+    prepTime: 25,
+    vocabularySupport: ['pipeline', 'serendipity', 'portfolio', 'stewardship']
+  },
+
+  // ── C2 PROFICIENCY (7 Scenarios) ─────────────────────────────────────────
+  {
+    id: 'persuasion_c2_001',
+    category: 'persuasion-rhetoric',
+    level: 'C2',
+    domain: 'policy-philosophy',
+    subCategory: 'Defending Controversial Position',
+    title: 'Reforming Congestion Pricing Amid Cost-of-Living Anger',
+    role: 'Metropolitan Transport Commissioner',
+    context: 'A proposed peak-hour congestion charge in the inner city faces fierce backlash from outer-suburb commuters who feel unfairly taxed.',
+    prompt: 'Defend congestion pricing with strategic concessions (targeted rebates and transit earmarks) while reframing invisible car subsidies honestly.',
+    rhetoricalStrategies: ['Concession', 'Reframing', 'Synthesis'],
+    objectives: [
+      'Acknowledge regressive impact on low-wage shift commuters upfront',
+      'Reframe congested roads as an unpriced bottleneck harming emergency and bus riders alike',
+      'Tie every revenue dollar transparently to outer-ring transit alternatives',
+      'Handle populist fairness objections with measured intellectual rigor'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'objection',
+        label: 'Shift-Worker Equity Critique',
+        prompt: 'A transit critic challenges you: "Wealthy executives expense the fee effortlessly while night-shift nurses with no rail link pay an extra $15 a day. Isn’t this deeply regressive?"'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Political Sequencing',
+        prompt: 'A council chair presses: "Shouldn’t we build the extra outer-ring rail lines first before charging a single driver?"'
+      }
+    ],
+    followUps: [
+      'A transit critic challenges you: "Wealthy executives expense the fee effortlessly while night-shift nurses with no rail link pay an extra $15 a day. Isn’t this deeply regressive?"',
+      'A council chair presses: "Shouldn’t we build the extra outer-ring rail lines first before charging a single driver?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'diplomatic',
+    expectedConcepts: ['regressive', 'exemption', 'earmark', 'transit', 'congestion', 'sequencing'],
+    suggestedDuration: 210,
+    prepTime: 30,
+    vocabularySupport: ['regressive', 'hypothecate', 'carve-out', 'throughput']
+  },
+  {
+    id: 'persuasion_c2_002',
+    category: 'persuasion-rhetoric',
+    level: 'C2',
+    domain: 'corporate-governance',
+    subCategory: 'Negotiating Competing Interests',
+    title: 'Reconciling Short-Term Margins with Decarbonization Capex',
+    role: 'Chief Strategy Officer',
+    context: 'Activist investors demand immediate share buybacks, while institutional pension funds threaten divestment unless heavy manufacturing emissions fall 40% by 2030.',
+    prompt: 'Deliver a unifying board argument that synthesizes capital discipline with phased decarbonization investments.',
+    rhetoricalStrategies: ['Synthesis', 'Qualification', 'Evidence-Based Persuasion'],
+    objectives: [
+      'Validate shareholders’ intolerance for bloated, low-return capital projects',
+      'Reframe carbon transition capex as avoiding future border-tariff and stranded-asset write-downs',
+      'Qualify stage-gated capital tranches tied to energy-cost savings',
+      'Bridge opposing investor horizons cleanly'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'objection',
+        label: 'Activist Investor Pressure',
+        prompt: 'The activist fund partner interrupts: "Your 2030 climate narrative assumes carbon prices rise smoothly. What if regulators reverse policy and rivals undercut you with cheaper fossil power?"'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Pension Fund Condition',
+        prompt: 'The pension trustee counters: "Stage-gating sounds like a convenient loophole to delay cuts indefinitely. What binding covenant will you sign today?"'
+      }
+    ],
+    followUps: [
+      'The activist fund partner interrupts: "Your 2030 climate narrative assumes carbon prices rise smoothly. What if regulators reverse policy and rivals undercut you with cheaper fossil power?"',
+      'The pension trustee counters: "Stage-gating sounds like a convenient loophole to delay cuts indefinitely. What binding covenant will you sign today?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'executive',
+    expectedConcepts: ['stranded', 'stage-gate', 'hedge', 'tariff', 'covenant', 'horizon'],
+    suggestedDuration: 210,
+    prepTime: 30,
+    vocabularySupport: ['stranded asset', 'stage-gated', 'covenant', 'hedge']
+  },
+  {
+    id: 'persuasion_c2_003',
+    category: 'persuasion-rhetoric',
+    level: 'C2',
+    domain: 'law-ethics',
+    subCategory: 'Identifying Argument Weaknesses',
+    title: 'Challenging "Nothing to Hide" Arguments on Mass Biometric Surveillance',
+    role: 'Civil Liberties Counsel',
+    context: 'A parliamentary committee chair argues that citywide facial recognition cameras threaten only criminals because honest citizens have nothing to hide.',
+    prompt: 'Dismantle the "nothing to hide" fallacy respectfully—distinguishing privacy from secrecy and highlighting mission creep and false-positive asymmetry.',
+    rhetoricalStrategies: ['Reframing', 'Diplomatic Disagreement', 'Concession'],
+    objectives: [
+      'Concede the legitimate duty to investigate violent crime',
+      'Reframe privacy as democratic boundary-setting rather than personal guilt',
+      'Pinpoint statistical base-rate errors and chilling effects on lawful dissent',
+      'Offer narrow warrant-based alternatives instead of blanket opposition'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'counterargument',
+        label: 'Committee Chair Challenge',
+        prompt: 'The chair asks pointedly: "If false matches are always reviewed by a human officer before any arrest, doesn’t that eliminate algorithmic error?"'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Public Safety Press',
+        prompt: 'Another MP asks: "Would you ban facial recognition even in narrow post-attack forensic searches for abducted children or terror suspects?"'
+      }
+    ],
+    followUps: [
+      'The chair asks pointedly: "If false matches are always reviewed by a human officer before any arrest, doesn’t that eliminate algorithmic error?"',
+      'Another MP asks: "Would you ban facial recognition even in narrow post-attack forensic searches for abducted children or terror suspects?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'formal',
+    expectedConcepts: ['automation-bias', 'chilling', 'warrant', 'base-rate', 'retrospective', 'mission-creep'],
+    suggestedDuration: 210,
+    prepTime: 30,
+    vocabularySupport: ['chilling effect', 'mission creep', 'automation bias', 'proportionality']
+  },
+  {
+    id: 'persuasion_c2_004',
+    category: 'persuasion-rhetoric',
+    level: 'C2',
+    domain: 'media-society',
+    subCategory: 'Emotional Objection Handling',
+    title: 'Defending Nuanced Editorial Standards Against Outrage Culture',
+    role: 'Editor-in-Chief',
+    context: 'After publishing a deeply reported piece examining mixed outcomes of a popular social reform, readers accuse your newsroom of "betraying vulnerable groups."',
+    prompt: 'Respond to passionate readers and staff by upholding journalistic independence while acknowledging historical harms that fuel distrust.',
+    rhetoricalStrategies: ['Concession', 'Reframing', 'Qualification'],
+    objectives: [
+      'Validate why marginalized readers scrutinize framing skeptically',
+      'Reframe rigorous empirical critique as essential for durable reform rather than hostility',
+      'Distinguish false equivalence from honest reporting of policy trade-offs',
+      'Commit to concrete editorial accountability where gaps exist'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'objection',
+        label: 'Newsroom Town Hall Pushback',
+        prompt: 'A junior reporter challenges you: "By highlighting flaws in the pilot program right now, aren’t we handing ammunition to bad-faith critics who want the entire safety net dismantled?"'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Editorial Safeguard',
+        prompt: 'A senior editor asks: "How do we ensure skeptical reporting includes affected voices without softening uncomfortable findings?"'
+      }
+    ],
+    followUps: [
+      'A junior reporter challenges you: "By highlighting flaws in the pilot program right now, aren’t we handing ammunition to bad-faith critics who want the entire safety net dismantled?"',
+      'A senior editor asks: "How do we ensure skeptical reporting includes affected voices without softening uncomfortable findings?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'diplomatic',
+    expectedConcepts: ['credibility', 'false-equivalence', 'reform', 'evidence', 'scrutiny', 'integrity'],
+    suggestedDuration: 210,
+    prepTime: 30,
+    vocabularySupport: ['false equivalence', 'credibility', 'good-faith', 'accountability']
+  },
+  {
+    id: 'persuasion_c2_005',
+    category: 'persuasion-rhetoric',
+    level: 'C2',
+    domain: 'higher-education',
+    subCategory: 'Proposal Persuasion',
+    title: 'Overhauling Graded Exams in Favor of Oral Defenses in the AI Era',
+    role: 'Dean of Undergraduate Studies',
+    context: 'Faculty resist replacing take-home essays with oral capstone defenses, citing massive grading workloads and student speaking anxiety.',
+    prompt: 'Persuade conservative faculty committees to adopt hybrid oral verification using phased sampling, rubric safeguards, and labor-neutral trade-offs.',
+    rhetoricalStrategies: ['Concession', 'Qualification', 'Synthesis'],
+    objectives: [
+      'Acknowledge faculty time constraints and introverted-student equity worries sincerely',
+      'Qualify random audit sampling and structured scaffolds to cap workload and anxiety',
+      'Synthesize written drafting fluency with brief live conceptual defense',
+      'Respond empathetically to departmental skepticism'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'objection',
+        label: 'Equity & Workload Objection',
+        prompt: 'A literature professor warns: "Oral exams privilege confident extroverts and native speakers while penalizing thoughtful students who compose slowly. Plus, who pays for 400 individual vivas?"'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Pilot Design Inquiry',
+        prompt: 'The senate chair asks: "If we trial this in upper-division seminars first, what single structural guard keeps it fair and budget-neutral?"'
+      }
+    ],
+    followUps: [
+      'A literature professor warns: "Oral exams privilege confident extroverts and native speakers while penalizing thoughtful students who compose slowly. Plus, who pays for 400 individual vivas?"',
+      'The senate chair asks: "If we trial this in upper-division seminars first, what single structural guard keeps it fair and budget-neutral?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'academic',
+    expectedConcepts: ['workload', 'anxiety', 'rubric', 'sampling', 'extrovert', 'scaffold'],
+    suggestedDuration: 210,
+    prepTime: 30,
+    vocabularySupport: ['labor-neutral', 'viva', 'scaffolding', 'calibration']
+  },
+  {
+    id: 'persuasion_c2_006',
+    category: 'persuasion-rhetoric',
+    level: 'C2',
+    domain: 'international-policy',
+    subCategory: 'Negotiating Competing Interests',
+    title: 'Mediating Open-Weights AI Release Standards Between Safety Hawks and Open-Source Labs',
+    role: 'Multilateral Standards Mediator',
+    context: 'One coalition demands an immediate ban on releasing open model weights above a compute cap; open-science labs insist closed monopolies are far more dangerous.',
+    prompt: 'Propose a credible middle-ground governance doctrine synthesizing pre-release red-teaming with open academic auditability.',
+    rhetoricalStrategies: ['Synthesis', 'Concession', 'Diplomatic Disagreement'],
+    objectives: [
+      'Grant the core asymmetry: open weights cannot be recalled once leaked',
+      'Grant open science’s warning about unaccountable corporate capture',
+      'Synthesize capability-threshold gating rather than blanket openness or secrecy',
+      'Navigate fierce cross-examination from both camps'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'counterargument',
+        label: 'Safety Hawk Intervention',
+        prompt: 'A biosecurity advisor insists: "Thresholds don’t protect against fine-tuning that strips safety guardrails off a mid-sized open model in hours."'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Open-Science Counter',
+        prompt: 'An open-weights researcher counters: "Who decides which independent labs count as "vetted" without entrenching incumbent giants?"'
+      }
+    ],
+    followUps: [
+      'A biosecurity advisor insists: "Thresholds don’t protect against fine-tuning that strips safety guardrails off a mid-sized open model in hours."',
+      'An open-weights researcher counters: "Who decides which independent labs count as "vetted" without entrenching incumbent giants?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'diplomatic',
+    expectedConcepts: ['irreversible', 'threshold', 'vetted', 'monopoly', 'fine-tuning', 'audit'],
+    suggestedDuration: 210,
+    prepTime: 30,
+    vocabularySupport: ['irreversible', 'entrench', 'capability-gated', 'red-teaming']
+  },
+  {
+    id: 'persuasion_c2_007',
+    category: 'persuasion-rhetoric',
+    level: 'C2',
+    domain: 'healthcare-ethics',
+    subCategory: 'Defending Controversial Position',
+    title: 'Persuading Reluctant Clinicians to Share Uncertainty Honestly with Patients',
+    role: 'Medical Communication Director',
+    context: 'Many physicians worry that admitting diagnostic uncertainty or probability ranges erodes patient confidence and invites malpractice fear.',
+    prompt: 'Argue persuasively that structured, empathetic transparency about uncertainty strengthens trust when paired with clear contingency plans.',
+    rhetoricalStrategies: ['Concession', 'Reframing', 'Evidence-Based Persuasion'],
+    objectives: [
+      'Acknowledge time-pressured clinics and defensive-medicine pressures',
+      'Reframe honest probability framing as shared decision-making rather than weakness',
+      'Contrast vague helplessness with structured "knowns, unknowns, and watch-for signs"',
+      'Address patient-anxiety counterarguments with clinical sensitivity'
+    ],
+    turns: [
+      {
+        id: 't1',
+        type: 'objection',
+        label: 'Senior Physician Skepticism',
+        prompt: 'A veteran surgeon counters: "Anxious patients come to us for decisive reassurance, not statistical odds. Doesn’t highlighting ambiguity undermine placebo healing and adherence?"'
+      },
+      {
+        id: 't2',
+        type: 'follow-up',
+        label: 'Practical Protocol Question',
+        prompt: 'A resident asks: "How can we frame uncertain test results in under ninety seconds without sounding unprepared?"'
+      }
+    ],
+    followUps: [
+      'A veteran surgeon counters: "Anxious patients come to us for decisive reassurance, not statistical odds. Doesn’t highlighting ambiguity undermine placebo healing and adherence?"',
+      'A resident asks: "How can we frame uncertain test results in under ninety seconds without sounding unprepared?"'
+    ],
+    assessmentCriteria: ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'],
+    registerProfile: 'diplomatic',
+    expectedConcepts: ['uncertainty', 'trust', 'plan', 'contingency', 'transparency', 'reassurance'],
+    suggestedDuration: 210,
+    prepTime: 30,
+    vocabularySupport: ['calibrated', 'shared decision', 'contingent', 'reassurance']
+  }
+];
+
+
+
+/**
+ * FluentEdge Communication Lab — Assessment Engine (Stage 4)
+ *
+ * Implements the Two-Layer Evaluation Architecture:
+ *   Layer A — Linguistic Analysis (reuses evaluator.js helpers; kept strictly separate)
+ *   Layer B — Communicative Performance (5 criteria on 0–5 scale, 0–25 proportional bands)
+ *
+ * Zero DOM or microphone dependencies: accepts structured scenario + response data
+ * and returns deterministic, versioned, evidence-linked assessment reports.
+ */
+const COMM_RUBRIC_VERSION = '1.0.0';
+const COMM_PERFORMANCE_BANDS = [
+  {
+    id: 'developing',
+    min: 0,
+    max: 9.99,
+    rangeLabel: '0–9',
+    label: 'Developing',
+    description: 'Ideas are partially conveyed but lack sufficient elaboration, logical signposting, or direct responsiveness to the communicative task.'
+  },
+  {
+    id: 'competent',
+    min: 10,
+    max: 14.99,
+    rangeLabel: '10–14',
+    label: 'Competent',
+    description: 'Communicates a recognizable position with basic reasoning, though nuance, audience calibration, or counterargument engagement remains uneven.'
+  },
+  {
+    id: 'advanced',
+    min: 15,
+    max: 19.99,
+    rangeLabel: '15–19',
+    label: 'Advanced',
+    description: 'Expresses complex ideas clearly and coherently with solid justification, appropriate register, and responsive engagement.'
+  },
+  {
+    id: 'highly-advanced',
+    min: 20,
+    max: 22.99,
+    rangeLabel: '20–22',
+    label: 'Highly Advanced',
+    description: 'Delivers persuasive, well-structured, audience-aware communication that handles objections and nuances smoothly.'
+  },
+  {
+    id: 'exceptional',
+    min: 23,
+    max: 25,
+    rangeLabel: '23–25',
+    label: 'Exceptional',
+    description: 'Demonstrates authoritative C1/C2 communicative mastery: crisp precision, balanced synthesis, diplomatic agility, and direct responsiveness.'
+  }
+];
+const COMM_CRITERIA_META = {
+  clarity: {
+    key: 'clarity',
+    name: 'Clarity & Precision',
+    shortName: 'Clarity',
+    description: 'Expresses the core message unambiguously with well-controlled sentences and minimal vague filler.'
+  },
+  coherence: {
+    key: 'coherence',
+    name: 'Coherence & Logical Progression',
+    shortName: 'Coherence',
+    description: 'Organizes ideas sequentially with effective transitions, framing, and thematic continuity.'
+  },
+  argumentation: {
+    key: 'argumentation',
+    name: 'Argumentation & Critical Reasoning',
+    shortName: 'Argumentation',
+    description: 'Supports claims with causal reasoning, concrete examples, caveats, and acknowledgment of trade-offs.'
+  },
+  adaptability: {
+    key: 'adaptability',
+    name: 'Audience & Register Adaptation',
+    shortName: 'Adaptability',
+    description: 'Calibrates tone, diplomacy, simplification or technical depth to the target audience and context.'
+  },
+  interaction: {
+    key: 'interaction',
+    name: 'Interaction & Responsiveness',
+    shortName: 'Interaction',
+    description: 'Directly engages with interlocutor prompts, objections, and unexpected follow-up turns.'
+  }
+};
+
+const STOP_WORDS_COMM = new Set([
+  'about', 'above', 'after', 'again', 'against', 'all', 'also', 'although', 'always',
+  'among', 'an', 'and', 'another', 'any', 'are', 'around', 'as', 'at', 'be', 'because',
+  'been', 'before', 'being', 'between', 'both', 'but', 'by', 'can', 'could', 'did',
+  'do', 'does', 'doing', 'done', 'during', 'each', 'either', 'enough', 'even', 'every',
+  'for', 'from', 'further', 'had', 'has', 'have', 'having', 'here', 'how', 'however',
+  'if', 'in', 'into', 'is', 'it', 'its', 'just', 'less', 'like', 'many', 'may', 'might',
+  'more', 'most', 'much', 'must', 'neither', 'never', 'no', 'nor', 'not', 'now', 'of',
+  'off', 'often', 'on', 'once', 'one', 'only', 'or', 'other', 'our', 'out', 'over',
+  'own', 'perhaps', 'rather', 'really', 'same', 'several', 'should', 'since', 'so',
+  'some', 'such', 'than', 'that', 'the', 'their', 'them', 'then', 'there', 'these',
+  'they', 'this', 'those', 'though', 'through', 'to', 'too', 'under', 'until', 'up',
+  'very', 'was', 'we', 'well', 'were', 'what', 'when', 'where', 'whether', 'which',
+  'while', 'who', 'why', 'will', 'with', 'within', 'without', 'would', 'you', 'your'
+]);
+
+// ============================================================================
+// PATTERN & SIGNAL DICTIONARIES
+// ============================================================================
+
+const POSITION_CLARITY_REGEX = /\b(in my view|i believe|i would argue|my position is|the core issue|specifically|to be precise|in essence|put simply|fundamentally|the central point|what matters most|to answer directly|this means that|in short)\b/gi;
+const VAGUE_FILLER_REGEX = /\b(stuff|things|kind of|sort of|a lot of|lots of|you know|whatever|and so on|etc\.?)\b/gi;
+const COHERENCE_CONNECTORS_REGEX = /\b(firstly|first of all|secondly|moreover|furthermore|in addition|however|nevertheless|nonetheless|conversely|on the other hand|consequently|therefore|as a result|accordingly|ultimately|in conclusion|to summarize|meanwhile|subsequently|by contrast|at the same time)\b/gi;
+const REASONING_MARKERS_REGEX = /\b(because|since|given that|due to|owing to|leads to|results in|drives|causes|implies|demonstrates|indicates|if\s+[a-z]+\s+then|unless|provided that|assuming|in order to|so that)\b/gi;
+const EXAMPLE_MARKERS_REGEX = /\b(for example|for instance|such as|consider|take the case|in practice|real-world|real world|an illustration|specifically|e\.g\.|imagine|suppose|picture)\b/gi;
+const NUANCE_CONCESSION_REGEX = /\b(although|even though|while|whereas|admittedly|granted|to some extent|that said|having said that|however|yet|trade-?off|limitation|drawback|risk|caveat|downside|counterargument|on balance|depends on)\b/gi;
+const PROFESSIONAL_DIPLOMACY_REGEX = /\b(acknowledge|appreciate|understand|concern|valid|perspective|collaborate|align|mitigate|contingency|feasible|timeline|scope|stakeholder|propose|alternative|solution|compromise|constructive|prioritize|deliverable)\b/gi;
+const RHETORICAL_STRATEGY_REGEX = /\b(i acknowledge|see where you|valid point|to some extent|more relevant question|reframe|look at it differently|both perspectives|common ground|fair concern|granted|albeit|even so|precisely because|the real issue)\b/gi;
+const ACCESSIBLE_ANALOGY_REGEX = /\b(think of|imagine|like a|similar to|everyday|in simple terms|put simply|analogy|picture|compare|means that|essentially|in other words|works like)\b/gi;
+const DENSE_JARGON_REGEX = /\b(notwithstanding|inasmuch|epistemic|hegemony|ontological|phenomenological|paradigmatic|stochastic|epistemological|teleological|hermeneutic|anachronistic)\b/gi;
+const RESPONSIVE_ENGAGEMENT_REGEX = /\b(to your point|regarding|you mentioned|that objection|that concern|fair point|addressing|in response|that depends|what you raise|if we look at|precisely|indeed|actually|even if)\b/gi;
+
+// ============================================================================
+// UTILITY HELPERS
+// ============================================================================
+
+function clamp(val, min, max) {
+  return Math.max(min, Math.min(max, val));
+}
+
+function roundHalf(val) {
+  return Math.round(val * 2) / 2;
+}
+
+function countMatches(text, regex) {
+  if (!text) return 0;
+  const flags = regex.flags.includes('g') ? regex.flags : `${regex.flags}g`;
+  const re = new RegExp(regex.source, flags);
+  const m = text.match(re);
+  return m ? m.length : 0;
+}
+
+function listUniqueMatches(text, regex) {
+  if (!text) return [];
+  const flags = regex.flags.includes('g') ? regex.flags : `${regex.flags}g`;
+  const re = new RegExp(regex.source, flags);
+  const matches = text.match(re) || [];
+  return Array.from(new Set(matches.map(m => m.trim().toLowerCase())));
+}
+
+function splitSentences(text) {
+  if (!text || !text.trim()) return [];
+  return text
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map(s => s.trim())
+    .filter(s => s.length > 0);
+}
+
+function extractKeywords(text) {
+  if (!text) return [];
+  return Array.from(new Set(
+    text
+      .toLowerCase()
+      .replace(/[^a-z0-9\s-]/g, ' ')
+      .split(/\s+/)
+      .filter(w => w.length >= 4 && !STOP_WORDS_COMM.has(w))
+  ));
+}
+
+function truncateQuote(sentence, maxLen = 140) {
+  const clean = (sentence || '').replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxLen) return clean;
+  return clean.slice(0, maxLen - 1).trimEnd() + '…';
+}
+
+/**
+ * Extracts verbatim sentences from the learner's response matching a regex or concept list.
+ * Never fabricates text not present in the submitted responses.
+ */
+function extractEvidenceSnippets(responses, patternOrTerms, maxSnippets = 2) {
+  const turns = Array.isArray(responses)
+    ? responses
+    : [{ label: 'Response', text: String(responses || '') }];
+
+  const snippets = [];
+  const seen = new Set();
+
+  for (const turn of turns) {
+    const text = (turn && turn.text ? String(turn.text) : '').trim();
+    if (!text) continue;
+    const sentences = splitSentences(text);
+
+    for (const sentence of sentences) {
+      let matched = false;
+      if (patternOrTerms instanceof RegExp) {
+        const re = new RegExp(patternOrTerms.source, patternOrTerms.flags.replace('g', ''));
+        matched = re.test(sentence);
+      } else if (Array.isArray(patternOrTerms) && patternOrTerms.length > 0) {
+        const lower = sentence.toLowerCase();
+        matched = patternOrTerms.some(term => term && lower.includes(String(term).toLowerCase()));
+      }
+
+      if (matched) {
+        const quote = truncateQuote(sentence);
+        if (quote && !seen.has(quote)) {
+          seen.add(quote);
+          snippets.push(quote);
+          if (snippets.length >= maxSnippets) return snippets;
+        }
+      }
+    }
+  }
+
+  return snippets;
+}
+
+/**
+ * Maps a 0–25 score onto an internal Communication Lab performance band.
+ */
+function getPerformanceBand(scaledScore25) {
+  const score = clamp(Number(scaledScore25) || 0, 0, 25);
+  for (const band of COMM_PERFORMANCE_BANDS) {
+    if (score >= band.min && score <= band.max) {
+      return band;
+    }
+  }
+  return COMM_PERFORMANCE_BANDS[COMM_PERFORMANCE_BANDS.length - 1];
+}
+
+/**
+ * Normalizes scenario criterion keys into canonical Communication Lab criterion keys.
+ */
+function resolveApplicableCriteria(scenario = {}) {
+  const isMonologue = Boolean(scenario.isMonologue) ||
+    scenario.category === 'explaining-complex-ideas';
+
+  const aliasMap = {
+    clarity: 'clarity',
+    coherence: 'coherence',
+    argumentation: 'argumentation',
+    reasoning: 'argumentation',
+    adaptability: 'adaptability',
+    audience: 'adaptability',
+    register: 'adaptability',
+    interaction: 'interaction',
+    responsiveness: 'interaction'
+  };
+
+  let rawList = Array.isArray(scenario.assessmentCriteria) && scenario.assessmentCriteria.length > 0
+    ? scenario.assessmentCriteria
+    : ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'];
+
+  const set = new Set();
+  for (const item of rawList) {
+    const mapped = aliasMap[String(item || '').toLowerCase().trim()];
+    if (mapped) set.add(mapped);
+  }
+
+  // Ensure the 4 core monologue criteria are evaluated unless explicitly omitted
+  if (set.size === 0) {
+    ['clarity', 'coherence', 'argumentation', 'adaptability'].forEach(k => set.add(k));
+  }
+
+  if (isMonologue) {
+    set.delete('interaction');
+  }
+
+  return Array.from(set);
+}
+
+// ============================================================================
+// NORMALIZING INPUTS
+// ============================================================================
+
+function normalizeTurnResponses(input, scenario = {}) {
+  if (Array.isArray(input)) {
+    return input.map((t, idx) => ({
+      turnIndex: idx,
+      prompt: t.prompt || (idx === 0 ? scenario.prompt : ''),
+      label: t.label || (idx === 0 ? 'Initial Response' : `Turn ${idx + 1}`),
+      text: String(t.text || t.response || '').trim(),
+      elapsedSeconds: Number(t.elapsedSeconds) || 0,
+      inputMode: t.inputMode || 'text'
+    }));
+  }
+
+  if (input && typeof input === 'object' && Array.isArray(input.turns)) {
+    return normalizeTurnResponses(input.turns, scenario);
+  }
+
+  const singleText = typeof input === 'string'
+    ? input
+    : (input && typeof input.text === 'string' ? input.text : '');
+
+  return [{
+    turnIndex: 0,
+    prompt: scenario.prompt || '',
+    label: 'Response',
+    text: singleText.trim(),
+    elapsedSeconds: 0,
+    inputMode: 'text'
+  }];
+}
+
+// ============================================================================
+// CRITERION SCORING FUNCTIONS (LAYER B)
+// ============================================================================
+
+function scoreClarity({ combinedText, sentences, wordCount, avgSentenceLength, level, turns }) {
+  if (wordCount === 0) {
+    return {
+      score: 0,
+      rationale: 'No response text was submitted to assess clarity and precision.',
+      evidence: ['Observed response length: 0 words.']
+    };
+  }
+
+  const minSubstantiveWords = level === 'C2' ? 45 : 35;
+  const clarityMarkers = listUniqueMatches(combinedText, POSITION_CLARITY_REGEX);
+  const vagueFillers = listUniqueMatches(combinedText, VAGUE_FILLER_REGEX);
+
+  let score = 1.5;
+
+  // Substantive elaboration
+  if (wordCount >= minSubstantiveWords) score += 1.2;
+  else if (wordCount >= 20) score += 0.6;
+  else score -= 0.5;
+
+  // Sentence control (ideal academic/spoken clarity range: 10–28 words avg)
+  if (sentences.length >= 2 && avgSentenceLength >= 9 && avgSentenceLength <= 28) {
+    score += 1.0;
+  } else if (avgSentenceLength > 34 || (sentences.length === 1 && wordCount > 30)) {
+    score += 0.3;
+  } else if (sentences.length >= 2) {
+    score += 0.6;
+  }
+
+  // Direct framing / precision markers
+  if (clarityMarkers.length >= 2) score += 1.1;
+  else if (clarityMarkers.length === 1) score += 0.6;
+
+  // Vague filler penalty
+  if (vagueFillers.length >= 3) score -= 1.0;
+  else if (vagueFillers.length >= 1) score -= 0.4;
+
+  // Bonus for clear declarative precision across multi-sentence response
+  if (wordCount >= 70 && vagueFillers.length === 0 && sentences.length >= 3) {
+    score += 0.3;
+  }
+
+  score = roundHalf(clamp(score, 0, 5));
+
+  const evidence = extractEvidenceSnippets(turns, POSITION_CLARITY_REGEX, 2);
+  if (evidence.length === 0 && sentences.length > 0) {
+    evidence.push(truncateQuote(sentences[0]));
+  }
+  if (vagueFillers.length > 0) {
+    evidence.push(`Vague phrasing observed: "${vagueFillers.slice(0, 3).join('", "')}".`);
+  }
+
+  let rationale;
+  if (score >= 4.5) {
+    rationale = 'Communicates ideas with crisp precision, explicit framing, and well-controlled sentence length.';
+  } else if (score >= 3.5) {
+    rationale = 'Core message is clear and well-paced, with minor room for sharper thesis framing or tighter phrasing.';
+  } else if (score >= 2.5) {
+    rationale = 'Meaning is understandable, though vague wording, brief answers, or long sentences reduce precision.';
+  } else {
+    rationale = `Response (${wordCount} words) is too brief or imprecise to establish clear C1/C2 meaning.`;
+  }
+
+  return { score, rationale, evidence };
+}
+
+function scoreCoherence({ combinedText, sentences, wordCount, turns }) {
+  if (wordCount === 0) {
+    return {
+      score: 0,
+      rationale: 'No response text was submitted to assess coherence and progression.',
+      evidence: ['Observed response length: 0 words.']
+    };
+  }
+
+  const connectors = listUniqueMatches(combinedText, COHERENCE_CONNECTORS_REGEX);
+  const nonEmptyTurns = turns.filter(t => t.text.length > 0).length;
+
+  let score = 1.2;
+
+  if (sentences.length >= 4) score += 1.2;
+  else if (sentences.length >= 2) score += 0.7;
+
+  if (connectors.length >= 3) score += 1.6;
+  else if (connectors.length === 2) score += 1.1;
+  else if (connectors.length === 1) score += 0.6;
+
+  // Multi-turn thematic continuity
+  if (turns.length > 1 && nonEmptyTurns === turns.length) {
+    score += 0.6;
+  } else if (wordCount >= 65 && sentences.length >= 3) {
+    score += 0.5;
+  }
+
+  // Opening + synthesis progression
+  if (/\b(first|initially|to begin|at the outset)\b/i.test(combinedText) &&
+      /\b(ultimately|consequently|therefore|overall|in summary|on balance)\b/i.test(combinedText)) {
+    score += 0.5;
+  }
+
+  score = roundHalf(clamp(score, 0, 5));
+
+  const evidence = extractEvidenceSnippets(turns, COHERENCE_CONNECTORS_REGEX, 2);
+  if (evidence.length === 0) {
+    evidence.push(`Detected ${sentences.length} sentence(s) and ${connectors.length} explicit discourse transition(s).`);
+  }
+
+  let rationale;
+  if (score >= 4.5) {
+    rationale = 'Ideas progress logically across well-signposted stages from premise to synthesis.';
+  } else if (score >= 3.5) {
+    rationale = 'Logical flow is easy to follow; adding stronger explicit transitions would sharpen progression.';
+  } else if (score >= 2.5) {
+    rationale = 'Basic sequence is present, but transitions between claims and conclusions are limited.';
+  } else {
+    rationale = 'Disconnected or underdeveloped structure; add explicit signposting between points.';
+  }
+
+  return { score, rationale, evidence };
+}
+
+function scoreArgumentation({ combinedText, wordCount, level, scenario, turns }) {
+  if (wordCount === 0) {
+    return {
+      score: 0,
+      rationale: 'No response text was submitted to assess argumentation and reasoning.',
+      evidence: ['Observed response length: 0 words.']
+    };
+  }
+
+  const reasons = listUniqueMatches(combinedText, REASONING_MARKERS_REGEX);
+  const examples = listUniqueMatches(combinedText, EXAMPLE_MARKERS_REGEX);
+  const nuances = listUniqueMatches(combinedText, NUANCE_CONCESSION_REGEX);
+
+  const isExplanation = scenario.category === 'explaining-complex-ideas';
+
+  let score = 1.0;
+
+  // Causal / analytical justification
+  if (reasons.length >= 3) score += 1.4;
+  else if (reasons.length >= 2) score += 1.0;
+  else if (reasons.length === 1) score += 0.5;
+
+  // Concrete illustration or mechanism
+  if (examples.length >= 2) score += 1.0;
+  else if (examples.length === 1) score += 0.6;
+
+  // Counterpoint / caveat / trade-off awareness (or conceptual boundary conditions for explanations)
+  if (nuances.length >= 2) score += 1.2;
+  else if (nuances.length === 1) score += 0.7;
+
+  // C2 expects deeper multi-angle nuance and sustained elaboration
+  const depthThreshold = level === 'C2' ? 95 : 65;
+  if (wordCount >= depthThreshold) score += 0.5;
+  else if (wordCount < 30) score -= 0.5;
+
+  if (isExplanation && reasons.length >= 2 && examples.length >= 1) {
+    score += 0.3;
+  }
+
+  score = roundHalf(clamp(score, 0, 5));
+
+  const evidence = [
+    ...extractEvidenceSnippets(turns, REASONING_MARKERS_REGEX, 1),
+    ...extractEvidenceSnippets(turns, NUANCE_CONCESSION_REGEX, 1),
+    ...extractEvidenceSnippets(turns, EXAMPLE_MARKERS_REGEX, 1)
+  ].slice(0, 2);
+
+  if (evidence.length === 0) {
+    evidence.push(`Observed ${reasons.length} causal/reasoning marker(s), ${examples.length} example cue(s), and ${nuances.length} qualification/trade-off cue(s).`);
+  }
+
+  let rationale;
+  if (score >= 4.5) {
+    rationale = 'Constructs a nuanced, well-substantiated argument balancing mechanisms, examples, and counter-considerations.';
+  } else if (score >= 3.5) {
+    rationale = 'Provides clear justification; incorporating concrete examples or explicit caveats would elevate critical depth.';
+  } else if (score >= 2.5) {
+    rationale = 'Presents a stance, but relies partly on assertion rather than causal backing and counter-considerations.';
+  } else {
+    rationale = 'Claims lack sufficient supporting reasoning, concrete illustration, or balanced qualification.';
+  }
+
+  return { score, rationale, evidence };
+}
+
+function scoreAdaptability({ combinedText, wordCount, avgSentenceLength, scenario, audience, turns, linguisticMetrics }) {
+  if (wordCount === 0) {
+    return {
+      score: 0,
+      rationale: 'No response text was submitted to assess audience and register adaptation.',
+      evidence: ['Observed response length: 0 words.']
+    };
+  }
+
+  const category = scenario.category || 'structured-discussion';
+  const registerProfile = scenario.registerProfile || 'academic';
+  const effectiveAudience = audience || scenario.defaultAudience || 'general';
+
+  const informalCount = (linguisticMetrics && linguisticMetrics.informalMatches)
+    ? linguisticMetrics.informalMatches.length
+    : 0;
+  const diplomacyHits = listUniqueMatches(combinedText, PROFESSIONAL_DIPLOMACY_REGEX);
+  const rhetoricalHits = listUniqueMatches(combinedText, RHETORICAL_STRATEGY_REGEX);
+  const analogyHits = listUniqueMatches(combinedText, ACCESSIBLE_ANALOGY_REGEX);
+  const jargonHits = listUniqueMatches(combinedText, DENSE_JARGON_REGEX);
+
+  let score = 2.0;
+  const evidence = [];
+
+  // Domain/concept grounding (optional expectedConcepts from scenario)
+  const expectedConcepts = Array.isArray(scenario.expectedConcepts) ? scenario.expectedConcepts : [];
+  const matchedConcepts = expectedConcepts.filter(c =>
+    combinedText.toLowerCase().includes(String(c).toLowerCase())
+  );
+  if (expectedConcepts.length > 0) {
+    const ratio = matchedConcepts.length / expectedConcepts.length;
+    if (ratio >= 0.4) score += 0.8;
+    else if (matchedConcepts.length >= 1) score += 0.4;
+  } else {
+    score += 0.4;
+  }
+
+  if (category === 'explaining-complex-ideas') {
+    if (effectiveAudience === 'general-public') {
+      // Do NOT reward dense academic jargon for general public; reward analogies & accessible clarity
+      if (analogyHits.length >= 2) score += 1.4;
+      else if (analogyHits.length === 1) score += 0.9;
+      if (avgSentenceLength <= 22) score += 0.6;
+      if (jargonHits.length >= 2) {
+        score -= 0.8;
+        evidence.push(`Dense academic terms detected for a general audience: "${jargonHits.join('", "')}".`);
+      }
+      const analogyQuotes = extractEvidenceSnippets(turns, ACCESSIBLE_ANALOGY_REGEX, 1);
+      evidence.push(...analogyQuotes);
+    } else if (effectiveAudience === 'university-students') {
+      if (analogyHits.length >= 1 || countMatches(combinedText, EXAMPLE_MARKERS_REGEX) >= 1) score += 1.0;
+      if (countMatches(combinedText, REASONING_MARKERS_REGEX) >= 2) score += 0.8;
+      if (informalCount === 0) score += 0.4;
+    } else {
+      // subject-specialists
+      const specDepth = countMatches(combinedText, NUANCE_CONCESSION_REGEX) + countMatches(combinedText, REASONING_MARKERS_REGEX);
+      if (specDepth >= 3) score += 1.2;
+      else if (specDepth >= 1) score += 0.6;
+      if (informalCount === 0) score += 0.6;
+    }
+  } else if (category === 'professional-communication') {
+    if (diplomacyHits.length >= 3) score += 1.6;
+    else if (diplomacyHits.length >= 1) score += 0.9;
+    if (informalCount === 0) score += 0.6;
+    else score -= Math.min(1.2, informalCount * 0.4);
+    evidence.push(...extractEvidenceSnippets(turns, PROFESSIONAL_DIPLOMACY_REGEX, 2));
+  } else if (category === 'persuasion-rhetoric') {
+    if (rhetoricalHits.length >= 2) score += 1.6;
+    else if (rhetoricalHits.length === 1) score += 0.9;
+    if (diplomacyHits.length >= 1) score += 0.5;
+    if (informalCount > 1) score -= 0.5;
+    evidence.push(...extractEvidenceSnippets(turns, RHETORICAL_STRATEGY_REGEX, 2));
+  } else {
+    // structured-discussion or spontaneous-communication
+    if (registerProfile === 'diplomatic' && diplomacyHits.length >= 1) score += 0.6;
+    if (informalCount === 0) score += 1.0;
+    else if (informalCount === 1) score += 0.4;
+    else score -= 0.6;
+
+    const c1Markers = linguisticMetrics ? linguisticMetrics.academicMarkerCount : 0;
+    if (c1Markers >= 2) score += 0.7;
+    else if (c1Markers >= 1 || countMatches(combinedText, NUANCE_CONCESSION_REGEX) >= 1) score += 0.4;
+  }
+
+  if (wordCount < 25) score = Math.min(score, 2.5);
+  score = roundHalf(clamp(score, 0, 5));
+
+  if (evidence.length === 0) {
+    if (matchedConcepts.length > 0) {
+      evidence.push(`Engaged domain concepts: ${matchedConcepts.slice(0, 4).join(', ')}.`);
+    } else {
+      evidence.push(`Register check (${effectiveAudience}): ${informalCount} colloquial/contraction flag(s) across ${wordCount} words.`);
+    }
+  }
+
+  let rationale;
+  if (category === 'explaining-complex-ideas' && effectiveAudience === 'general-public') {
+    rationale = score >= 4
+      ? 'Effectively translates complex concepts for non-specialists using accessible framing without unnecessary jargon.'
+      : 'Consider replacing abstract terminology with everyday analogies and shorter explanatory steps for the general public.';
+  } else if (category === 'professional-communication') {
+    rationale = score >= 4
+      ? 'Maintains a constructive, diplomatic workplace register aligned with stakeholder realities.'
+      : 'Strengthen professional diplomacy by explicitly acknowledging constraints and proposing concrete next steps.';
+  } else if (category === 'persuasion-rhetoric') {
+    rationale = score >= 4
+      ? 'Deploys strategic concession, qualification, and reframing appropriate for persuasive discourse.'
+      : 'Integrate explicit concessions or reframing before pressing your counter-proposal.';
+  } else {
+    rationale = score >= 4
+      ? 'Tone and register are well-calibrated to the scenario role and communicative context.'
+      : 'Register or conceptual alignment with the scenario context could be sharpened.';
+  }
+
+  return { score, rationale, evidence: evidence.slice(0, 2) };
+}
+
+function scoreInteraction({ turns, scenario, wordCount }) {
+  if (wordCount === 0) {
+    return {
+      score: 0,
+      rationale: 'No response text was submitted to assess interaction and responsiveness.',
+      evidence: ['Observed response length: 0 words.']
+    };
+  }
+
+  const totalExpectedTurns = Array.isArray(scenario.turns) && scenario.turns.length > 0
+    ? scenario.turns.length + 1
+    : turns.length;
+  const answeredTurns = turns.filter(t => t.text.split(/\s+/).filter(Boolean).length >= 8);
+  const completionRatio = totalExpectedTurns > 0
+    ? Math.min(1, answeredTurns.length / totalExpectedTurns)
+    : (answeredTurns.length > 0 ? 1 : 0);
+
+  let score = 1.0 + (completionRatio * 2.0);
+
+  // Measure direct engagement with interlocutor follow-up prompts
+  const followUpTurns = turns.slice(1);
+  let turnEngagementHits = 0;
+  const evidence = [];
+
+  for (const turn of followUpTurns) {
+    if (!turn.text) continue;
+    const promptKws = extractKeywords(turn.prompt);
+    const lowerResp = turn.text.toLowerCase();
+    const sharedKws = promptKws.filter(kw => lowerResp.includes(kw));
+    const hasResponsiveMarker = RESPONSIVE_ENGAGEMENT_REGEX.test(turn.text) ||
+      NUANCE_CONCESSION_REGEX.test(turn.text);
+
+    if (sharedKws.length >= 1 || hasResponsiveMarker) {
+      turnEngagementHits++;
+      if (evidence.length < 2) {
+        const turnQuotes = extractEvidenceSnippets([turn], RESPONSIVE_ENGAGEMENT_REGEX, 1);
+        if (turnQuotes.length > 0) {
+          evidence.push(turnQuotes[0]);
+        } else {
+          const firstSent = splitSentences(turn.text)[0];
+          if (firstSent) evidence.push(truncateQuote(firstSent));
+        }
+      }
+    }
+  }
+
+  // Also check engagement with initial prompt if single-turn interactive prompt
+  if (followUpTurns.length === 0 && turns[0] && turns[0].text) {
+    const promptKws = extractKeywords(turns[0].prompt || scenario.prompt);
+    const lowerResp = turns[0].text.toLowerCase();
+    const shared = promptKws.filter(kw => lowerResp.includes(kw));
+    const hasEngMarker = RESPONSIVE_ENGAGEMENT_REGEX.test(turns[0].text) ||
+      NUANCE_CONCESSION_REGEX.test(turns[0].text);
+    if (shared.length >= 2 || hasEngMarker) score += 1.4;
+    else if (shared.length >= 1) score += 0.7;
+  } else if (followUpTurns.length > 0) {
+    const engRatio = turnEngagementHits / followUpTurns.length;
+    score += engRatio * 1.8;
+  }
+
+  if (turns.every(t => t.text.split(/\s+/).filter(Boolean).length >= 20)) {
+    score += 0.3;
+  }
+
+  score = roundHalf(clamp(score, 0, 5));
+
+  if (evidence.length === 0) {
+    evidence.push(`Substantively answered ${answeredTurns.length} of ${totalExpectedTurns} expected turn(s).`);
+  }
+
+  let rationale;
+  if (score >= 4.5) {
+    rationale = 'Directly addresses interlocutor objections and follow-up shifts without evading the core challenge.';
+  } else if (score >= 3.5) {
+    rationale = 'Responds to prompts consistently; referencing the interlocutor’s specific concern earlier in each turn will improve agility.';
+  } else if (score >= 2.5) {
+    rationale = 'Addresses part of the exchange, though some follow-up points receive brief or tangential replies.';
+  } else {
+    rationale = 'Limited engagement with follow-up prompts or incomplete turn coverage.';
+  }
+
+  return { score, rationale, evidence: evidence.slice(0, 2) };
+}
+
+// ============================================================================
+// MAIN ASSESSMENT ENTRYPOINT
+// ============================================================================
+
+/**
+ * Evaluates a completed Communication Lab exercise using the Two-Layer Rubric.
+ *
+ * @param {Object} params
+ * @param {Object} params.scenario - Scenario object from js/data/communication/*.js
+ * @param {Array|Object|string} params.responses - Learner turn responses
+ * @param {string} [params.level] - 'C1' | 'C2'
+ * @param {string} [params.mode] - 'practice' | 'challenge'
+ * @param {string} [params.audience] - For explaining-complex-ideas ('general-public'|'university-students'|'subject-specialists')
+ * @param {Object} [params.speechMetrics] - Optional { wpm, pronunciationAccuracy, inputMode }
+ * @returns {Object} Structured Layer A + Layer B evaluation report
+ */
+function evaluateCommunication({
+  scenario = {},
+  responses = [],
+  level = scenario.level || 'C1',
+  mode = 'practice',
+  audience = null,
+  speechMetrics = null
+} = {}) {
+  const turns = normalizeTurnResponses(responses, scenario);
+  const combinedText = turns.map(t => t.text).filter(Boolean).join('\n\n').trim();
+  const sentences = splitSentences(combinedText);
+
+  // Layer A: Reuse evaluator.js linguistic metrics (kept strictly separate from communicative score)
+  const vocabObjects = Array.isArray(scenario.vocabularySupport)
+    ? scenario.vocabularySupport.map(w => (typeof w === 'string' ? { headword: w, stems: [w] } : w))
+    : [];
+
+  const quick = analyzeQuickMetrics(combinedText, vocabObjects, level);
+  const words = combinedText ? combinedText.split(/\s+/).filter(Boolean) : [];
+  const wordCount = words.length;
+  const avgSentenceLength = sentences.length > 0 ? Math.round(wordCount / sentences.length) : 0;
+
+  const vocabSupportUsed = vocabObjects
+    .filter(v => checkTargetWordUsage(v, combinedText).used)
+    .map(v => v.headword || v.word);
+
+  const layerA = {
+    linguisticMetrics: {
+      wordCount,
+      sentenceCount: sentences.length,
+      avgSentenceLength,
+      typeTokenRatio: quick.typeTokenRatio || 0,
+      academicMarkerCount: quick.academicMarkerCount || 0,
+      identifiedStructures: quick.identifiedStructures || [],
+      informalMatches: quick.informalMatches || []
+    },
+    vocabularySupportUsed: vocabSupportUsed,
+    speechMetrics: speechMetrics ? { ...speechMetrics } : null
+  };
+
+  // Layer B: Five Communicative Criteria (0–5 each, N/A excluded proportionally)
+  const applicableSet = new Set(resolveApplicableCriteria(scenario));
+  const ctx = {
+    combinedText,
+    sentences,
+    wordCount,
+    avgSentenceLength,
+    level,
+    scenario,
+    audience,
+    turns,
+    linguisticMetrics: layerA.linguisticMetrics
+  };
+
+  const scorers = {
+    clarity: scoreClarity,
+    coherence: scoreCoherence,
+    argumentation: scoreArgumentation,
+    adaptability: scoreAdaptability,
+    interaction: scoreInteraction
+  };
+
+  const criteria = {};
+  let rawTotal = 0;
+  let maxApplicable = 0;
+  let applicableCount = 0;
+
+  for (const key of ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction']) {
+    const meta = COMM_CRITERIA_META[key];
+    if (!applicableSet.has(key)) {
+      criteria[key] = {
+        key,
+        name: meta.name,
+        shortName: meta.shortName,
+        applicable: false,
+        status: 'not_applicable',
+        score: null,
+        max: 0,
+        rationale: 'Not applicable to this monologue communication task; total score is scaled proportionally.',
+        evidence: []
+      };
+      continue;
+    }
+
+    const res = scorers[key](ctx);
+    criteria[key] = {
+      key,
+      name: meta.name,
+      shortName: meta.shortName,
+      applicable: true,
+      status: 'scored',
+      score: res.score,
+      max: 5,
+      rationale: res.rationale,
+      evidence: res.evidence
+    };
+    rawTotal += res.score;
+    maxApplicable += 5;
+    applicableCount += 1;
+  }
+
+  const scaledScore25 = maxApplicable > 0
+    ? Number(((rawTotal / maxApplicable) * 25).toFixed(1))
+    : 0;
+  const percentage = maxApplicable > 0
+    ? Math.round((rawTotal / maxApplicable) * 100)
+    : 0;
+  const band = getPerformanceBand(scaledScore25);
+
+  // Identify strengths & weaknesses from actual scored criteria
+  const scoredList = Object.values(criteria).filter(c => c.applicable);
+  const sortedDesc = [...scoredList].sort((a, b) => b.score - a.score);
+  const sortedAsc = [...scoredList].sort((a, b) => a.score - b.score);
+
+  const strengths = sortedDesc
+    .filter(c => c.score >= 3.5)
+    .slice(0, 2)
+    .map(c => ({
+      criterion: c.key,
+      name: c.name,
+      score: c.score,
+      detail: c.rationale,
+      evidence: c.evidence[0] || null
+    }));
+
+  const weaknesses = sortedAsc
+    .filter(c => c.score < 4.0)
+    .slice(0, 2)
+    .map(c => ({
+      criterion: c.key,
+      name: c.name,
+      score: c.score,
+      detail: c.rationale,
+      evidence: c.evidence[0] || null
+    }));
+
+  const recommendations = buildRecommendations(weaknesses, scenario);
+  const evidenceQuotes = Array.from(new Set(
+    scoredList.flatMap(c => c.evidence).filter(Boolean)
+  )).slice(0, 5);
+
+  return {
+    rubricVersion: COMM_RUBRIC_VERSION,
+    evaluatedAt: new Date().toISOString(),
+    scenarioId: scenario.id || 'ad-hoc',
+    category: scenario.category || 'structured-discussion',
+    title: scenario.title || 'Communication Exercise',
+    level,
+    mode,
+    audience: audience || scenario.defaultAudience || null,
+    turnCount: turns.length,
+    layerA,
+    layerB: {
+      criteria,
+      applicableCount,
+      rawTotal: Number(rawTotal.toFixed(1)),
+      maxApplicable,
+      scaledScore25,
+      percentage,
+      band,
+      strengths,
+      weaknesses,
+      evidenceQuotes,
+      recommendations
+    }
+  };
+}
+
+/**
+ * Generates lightweight immediate per-turn coaching for Practice Mode.
+ */
+function evaluateTurnPracticeFeedback(turnPrompt, responseText, scenario = {}, options = {}) {
+  const text = String(responseText || '').trim();
+  const words = text ? text.split(/\s+/).filter(Boolean) : [];
+  const wordCount = words.length;
+
+  if (wordCount === 0) {
+    return {
+      ready: false,
+      wordCount: 0,
+      tips: ['Provide a spoken or typed response before requesting coaching.']
+    };
+  }
+
+  const tips = [];
+  const strengths = [];
+
+  if (wordCount < 20) {
+    tips.push(`Brief turn (${wordCount} words). Aim to support your point with at least one explicit reason or example.`);
+  } else {
+    strengths.push(`Substantive turn (${wordCount} words).`);
+  }
+
+  if (countMatches(text, REASONING_MARKERS_REGEX) > 0) {
+    strengths.push('Includes causal reasoning.');
+  } else {
+    tips.push('Add a causal connector ("because", "given that", "consequently") to justify your claim.');
+  }
+
+  if (countMatches(text, NUANCE_CONCESSION_REGEX) > 0 || countMatches(text, RESPONSIVE_ENGAGEMENT_REGEX) > 0) {
+    strengths.push('Shows nuance or direct interlocutor engagement.');
+  } else if (scenario.category !== 'explaining-complex-ideas') {
+    tips.push('Consider acknowledging a trade-off or addressing the prompt’s implied objection directly.');
+  }
+
+  if (scenario.category === 'explaining-complex-ideas' && options.audience === 'general-public') {
+    if (countMatches(text, ACCESSIBLE_ANALOGY_REGEX) > 0) {
+      strengths.push('Uses accessible framing or analogy for a non-specialist audience.');
+    } else {
+      tips.push('For the general public, anchor the concept with an everyday analogy or plain-language comparison.');
+    }
+  }
+
+  return {
+    ready: true,
+    wordCount,
+    strengths,
+    tips
+  };
+}
+
+function buildRecommendations(weaknesses, scenario) {
+  const map = {
+    clarity: { component: 'explaining-complex-ideas', action: 'Practice stating your core thesis in one crisp sentence before elaborating.' },
+    coherence: { component: 'structured-discussion', action: 'Use explicit signposting ("First…", "Conversely…", "Ultimately…") across turns.' },
+    argumentation: { component: 'persuasion-rhetoric', action: 'Pair every claim with a concrete mechanism/example and at least one caveat.' },
+    adaptability: { component: 'professional-communication', action: 'Calibrate tone and terminology explicitly to the listener’s role and expertise.' },
+    interaction: { component: 'spontaneous-communication', action: 'Open follow-up turns by directly addressing the interlocutor’s specific objection.' }
+  };
+
+  if (!weaknesses || weaknesses.length === 0) {
+    return {
+      summary: 'Balanced communicative performance across all criteria. Try Challenge Mode at C2 difficulty to stretch agility.',
+      suggestedComponents: ['spontaneous-communication', 'persuasion-rhetoric'],
+      focusCriteria: []
+    };
+  }
+
+  const focusCriteria = weaknesses.map(w => w.key || w.criterion);
+  const actions = focusCriteria.map(k => map[k]?.action).filter(Boolean);
+  const suggestedComponents = Array.from(new Set(
+    focusCriteria.map(k => map[k]?.component).filter(Boolean)
+  ));
+
+  return {
+    summary: actions.join(' '),
+    suggestedComponents: suggestedComponents.length > 0 ? suggestedComponents : [scenario.category || 'structured-discussion'],
+    focusCriteria
+  };
+}
+
+
+/**
+ * FluentEdge Communication Lab — Session State Manager (Stage 4)
+ *
+ * Manages multi-turn conversation state, Practice vs Challenge modes,
+ * hidden follow-ups, configurable non-penalizing timers, and response capture.
+ * Pure JS (no DOM dependency) for deterministic unit testing and UI reuse.
+ */
+class CommunicationSession {
+  /**
+   * @param {Object} options
+   * @param {Object} options.scenario - Scenario definition object
+   * @param {string} [options.mode='practice'] - 'practice' | 'challenge'
+   * @param {string} [options.level] - 'C1' | 'C2'
+   * @param {string|null} [options.audience] - Selected audience for explanations
+   * @param {number} [options.prepSeconds] - Advisory prep seconds (0 disables prep phase)
+   * @param {number} [options.responseTimerSeconds] - Advisory per-turn seconds (0 disables countdown)
+   */
+  constructor({
+    scenario,
+    mode = 'practice',
+    level = null,
+    audience = null,
+    prepSeconds = null,
+    responseTimerSeconds = null
+  } = {}) {
+    if (!scenario || !scenario.id) {
+      throw new Error('CommunicationSession requires a valid scenario with an id.');
+    }
+
+    this.scenario = scenario;
+    this.mode = mode === 'challenge' ? 'challenge' : 'practice';
+    this.level = level || scenario.level || 'C1';
+    this.audience = audience || scenario.defaultAudience || null;
+
+    // Build ordered turns: Turn 0 is always the scenario's initial prompt
+    const followUpTurns = Array.isArray(scenario.turns) && scenario.turns.length > 0
+      ? scenario.turns
+      : (Array.isArray(scenario.followUps)
+          ? scenario.followUps.map((q, idx) => ({
+              id: `followup_${idx + 1}`,
+              type: idx === 0 ? 'counterargument' : 'follow-up',
+              label: idx === 0 ? 'Interlocutor Response' : `Follow-Up ${idx + 1}`,
+              prompt: q
+            }))
+          : []);
+
+    const openingPrompt = (this.audience && scenario.audiencePrompts && scenario.audiencePrompts[this.audience])
+      ? scenario.audiencePrompts[this.audience]
+      : scenario.prompt;
+
+    this.turns = [
+      {
+        index: 0,
+        id: 'turn_0',
+        type: 'opening',
+        label: 'Opening Prompt',
+        prompt: openingPrompt
+      },
+      ...followUpTurns.map((t, idx) => ({
+        index: idx + 1,
+        id: t.id || `turn_${idx + 1}`,
+        type: t.type || 'follow-up',
+        label: t.label || `Turn ${idx + 2}`,
+        prompt: t.prompt
+      }))
+    ];
+
+    this.prepSeconds = prepSeconds !== null
+      ? Math.max(0, Number(prepSeconds) || 0)
+      : (this.mode === 'challenge' ? Math.max(0, Number(scenario.prepTime) || 0) : 0);
+
+    this.responseTimerSeconds = responseTimerSeconds !== null
+      ? Math.max(0, Number(responseTimerSeconds) || 0)
+      : (this.mode === 'challenge' ? Math.max(0, Number(scenario.suggestedDuration) || 120) : 0);
+
+    this.status = this.prepSeconds > 0 ? 'prep' : 'active'; // 'prep' | 'active' | 'completed'
+    this.currentTurnIndex = 0;
+    this.responses = [];
+    this.turnFeedbackHistory = [];
+    this.startedAt = Date.now();
+    this.turnStartedAt = Date.now();
+    this.totalElapsedSeconds = 0;
+    this.prepRemainingSeconds = this.prepSeconds;
+    this.turnElapsedSeconds = 0;
+    this.lastEvaluation = null;
+
+    this._timerId = null;
+    this.onTick = null;
+    this.onStateChange = null;
+  }
+
+  getTotalTurns() {
+    return this.turns.length;
+  }
+
+  getCurrentTurn() {
+    return this.turns[this.currentTurnIndex] || null;
+  }
+
+  /**
+   * Returns only turns that are permitted to be visible right now.
+   * In Challenge mode or Spontaneous scenarios, upcoming turns remain strictly hidden
+   * until the learner submits the preceding turn.
+   */
+  getVisibleTurns() {
+    const hideFutureTurns = this.mode === 'challenge' ||
+      this.scenario.category === 'spontaneous-communication' ||
+      this.scenario.hideFollowUps === true;
+
+    if (!hideFutureTurns || this.status === 'completed') {
+      return this.turns.slice();
+    }
+    return this.turns.slice(0, this.currentTurnIndex + 1);
+  }
+
+  areUpcomingTurnsHidden() {
+    return (this.mode === 'challenge' ||
+      this.scenario.category === 'spontaneous-communication' ||
+      this.scenario.hideFollowUps === true) &&
+      this.status !== 'completed' &&
+      this.currentTurnIndex < this.turns.length - 1;
+  }
+
+  startActivePhase() {
+    if (this.status === 'completed') return;
+    this.status = 'active';
+    this.prepRemainingSeconds = 0;
+    this.turnStartedAt = Date.now();
+    this.turnElapsedSeconds = 0;
+    if (this.onStateChange) this.onStateChange({ status: this.status, turnIndex: this.currentTurnIndex });
+  }
+
+  startTimers() {
+    this.stopTimers();
+    this._timerId = setInterval(() => {
+      if (this.status === 'completed') {
+        this.stopTimers();
+        return;
+      }
+      if (this.status === 'prep') {
+        if (this.prepRemainingSeconds > 0) {
+          this.prepRemainingSeconds -= 1;
+        }
+        if (this.prepRemainingSeconds <= 0) {
+          this.startActivePhase();
+        }
+      } else if (this.status === 'active') {
+        this.turnElapsedSeconds += 1;
+        this.totalElapsedSeconds += 1;
+      }
+
+      if (this.onTick) {
+        this.onTick({
+          status: this.status,
+          prepRemainingSeconds: this.prepRemainingSeconds,
+          turnElapsedSeconds: this.turnElapsedSeconds,
+          totalElapsedSeconds: this.totalElapsedSeconds,
+          advisoryLimitSeconds: this.responseTimerSeconds,
+          overAdvisoryLimit: this.responseTimerSeconds > 0 && this.turnElapsedSeconds > this.responseTimerSeconds
+        });
+      }
+    }, 1000);
+  }
+
+  stopTimers() {
+    if (this._timerId) {
+      clearInterval(this._timerId);
+      this._timerId = null;
+    }
+  }
+
+  /**
+   * Switches the active target audience before the initial turn is submitted.
+   */
+  setAudience(audienceId) {
+    if (!audienceId || this.responses.length > 0 || this.status === 'completed') {
+      return false;
+    }
+    this.audience = audienceId;
+    if (this.turns[0] && this.scenario.audiencePrompts && this.scenario.audiencePrompts[audienceId]) {
+      this.turns[0].prompt = this.scenario.audiencePrompts[audienceId];
+    } else if (this.turns[0]) {
+      this.turns[0].prompt = this.scenario.prompt;
+    }
+    return true;
+  }
+
+  /**
+   * Submits a response for the active turn, advances to the next turn,
+   * or completes the session and generates Practice feedback / final report.
+   * Note: Exceeding the advisory timer never blocks or auto-penalizes submission.
+   */
+  submitTurnResponse(text, meta = {}) {
+    if (this.status === 'completed') {
+      throw new Error('Cannot submit response: session is already completed.');
+    }
+    if (this.status === 'prep') {
+      this.startActivePhase();
+    }
+
+    const cleanText = String(text || '').trim();
+    if (!cleanText) {
+      return { accepted: false, error: 'Please provide a spoken or typed response before submitting.' };
+    }
+
+    const currentTurn = this.getCurrentTurn();
+    const measuredSeconds = meta.elapsedSeconds !== undefined
+      ? Number(meta.elapsedSeconds)
+      : Math.max(this.turnElapsedSeconds, Math.round((Date.now() - this.turnStartedAt) / 1000));
+
+    const entry = {
+      turnIndex: currentTurn.index,
+      id: currentTurn.id,
+      type: currentTurn.type,
+      label: currentTurn.label,
+      prompt: currentTurn.prompt,
+      text: cleanText,
+      elapsedSeconds: Math.max(0, measuredSeconds),
+      inputMode: meta.inputMode || 'text',
+      speechMetrics: meta.speechMetrics || null,
+      submittedAt: new Date().toISOString()
+    };
+
+    this.responses.push(entry);
+
+    let turnCoaching = null;
+    if (this.mode === 'practice') {
+      turnCoaching = evaluateTurnPracticeFeedback(
+        currentTurn.prompt,
+        cleanText,
+        this.scenario,
+        { audience: this.audience }
+      );
+      this.turnFeedbackHistory.push({
+        turnIndex: currentTurn.index,
+        ...turnCoaching
+      });
+    }
+
+    if (this.currentTurnIndex < this.turns.length - 1) {
+      this.currentTurnIndex += 1;
+      this.turnStartedAt = Date.now();
+      this.turnElapsedSeconds = 0;
+      if (this.onStateChange) {
+        this.onStateChange({ status: this.status, turnIndex: this.currentTurnIndex });
+      }
+      return {
+        accepted: true,
+        completed: false,
+        submittedTurn: entry,
+        nextTurn: this.getCurrentTurn(),
+        turnCoaching
+      };
+    }
+
+    // Final turn completed
+    this.status = 'completed';
+    this.stopTimers();
+
+    const aggregatedSpeech = this._aggregateSpeechMetrics();
+    this.lastEvaluation = evaluateCommunication({
+      scenario: this.scenario,
+      responses: this.responses,
+      level: this.level,
+      mode: this.mode,
+      audience: this.audience,
+      speechMetrics: aggregatedSpeech
+    });
+    this.lastEvaluation.totalDurationSeconds = Math.max(
+      this.totalElapsedSeconds,
+      this.responses.reduce((sum, r) => sum + (r.elapsedSeconds || 0), 0)
+    );
+
+    if (this.onStateChange) {
+      this.onStateChange({ status: this.status, evaluation: this.lastEvaluation });
+    }
+
+    return {
+      accepted: true,
+      completed: true,
+      submittedTurn: entry,
+      nextTurn: null,
+      turnCoaching,
+      evaluation: this.lastEvaluation
+    };
+  }
+
+  _aggregateSpeechMetrics() {
+    const spokenEntries = this.responses.filter(r => r.inputMode === 'speech' || r.inputMode === 'mixed');
+    if (spokenEntries.length === 0) return null;
+
+    const withWpm = spokenEntries.filter(r => r.speechMetrics && r.speechMetrics.wpm > 0);
+    const avgWpm = withWpm.length > 0
+      ? Math.round(withWpm.reduce((s, r) => s + r.speechMetrics.wpm, 0) / withWpm.length)
+      : null;
+
+    return {
+      inputMode: spokenEntries.length === this.responses.length ? 'speech' : 'mixed',
+      spokenTurns: spokenEntries.length,
+      totalTurns: this.responses.length,
+      avgWpm
+    };
+  }
+}
+
+
+
+/**
+ * FluentEdge Communication Lab — Progress & Analytics Tracker (Stage 4)
+ *
+ * Persists session outcomes, computes per-criterion skill trends,
+ * detects recurring weaknesses, compares baseline vs recent performance,
+ * and generates personalized scenario recommendations.
+ */
+const COMM_PROGRESS_STORAGE_KEY = 'fluentedge_comm_progress_v1';
+
+const CRITERIA_KEYS = ['clarity', 'coherence', 'argumentation', 'adaptability', 'interaction'];
+
+function createDefaultStorageAdapter() {
+  return {
+    getItem(key) {
+      try {
+        return typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
+      } catch (e) {
+        return null;
+      }
+    },
+    setItem(key, value) {
+      try {
+        if (typeof localStorage !== 'undefined') localStorage.setItem(key, value);
+      } catch (e) {}
+    },
+    removeItem(key) {
+      try {
+        if (typeof localStorage !== 'undefined') localStorage.removeItem(key);
+      } catch (e) {}
+    }
+  };
+}
+class CommunicationProgressTracker {
+  constructor(storageAdapter = null, storageKey = COMM_PROGRESS_STORAGE_KEY) {
+    this.storage = storageAdapter || createDefaultStorageAdapter();
+    this.storageKey = storageKey;
+    this.records = this._load();
+  }
+
+  _load() {
+    const raw = this.storage.getItem(this.storageKey);
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  _save() {
+    try {
+      this.storage.setItem(this.storageKey, JSON.stringify(this.records));
+    } catch (e) {}
+  }
+
+  clearAll() {
+    this.records = [];
+    this.storage.removeItem(this.storageKey);
+  }
+
+  /**
+   * Records a completed evaluation report from CommunicationSession / evaluateCommunication().
+   */
+  recordEvaluation(evaluation, extraMeta = {}) {
+    if (!evaluation || !evaluation.layerB) {
+      throw new Error('recordEvaluation requires a valid evaluation report with layerB.');
+    }
+
+    const criteriaScores = {};
+    for (const key of CRITERIA_KEYS) {
+      const c = evaluation.layerB.criteria && evaluation.layerB.criteria[key];
+      criteriaScores[key] = (c && c.applicable && typeof c.score === 'number') ? c.score : null;
+    }
+
+    const record = {
+      id: `comm_attempt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      scenarioId: evaluation.scenarioId || 'unknown',
+      category: evaluation.category || 'structured-discussion',
+      title: evaluation.title || 'Communication Exercise',
+      level: evaluation.level || 'C1',
+      mode: evaluation.mode || 'practice',
+      audience: evaluation.audience || null,
+      timestamp: evaluation.evaluatedAt || new Date().toISOString(),
+      durationSeconds: Number(extraMeta.durationSeconds ?? evaluation.totalDurationSeconds) || 0,
+      scaledScore25: evaluation.layerB.scaledScore25,
+      rawTotal: evaluation.layerB.rawTotal,
+      maxApplicable: evaluation.layerB.maxApplicable,
+      percentage: evaluation.layerB.percentage,
+      bandId: evaluation.layerB.band ? evaluation.layerB.band.id : 'developing',
+      bandLabel: evaluation.layerB.band ? evaluation.layerB.band.label : 'Developing',
+      criteriaScores,
+      weaknesses: (evaluation.layerB.weaknesses || []).map(w => w.criterion),
+      wordCount: evaluation.layerA?.linguisticMetrics?.wordCount || 0
+    };
+
+    this.records.push(record);
+    this._save();
+    return record;
+  }
+
+  getHistory(limit = null) {
+    const ordered = [...this.records].reverse();
+    return limit ? ordered.slice(0, limit) : ordered;
+  }
+
+  /**
+   * Computes average score (0–5) per communicative criterion, skipping N/A (null) entries.
+   */
+  getSkillAverages() {
+    const sums = {};
+    const counts = {};
+    for (const key of CRITERIA_KEYS) {
+      sums[key] = 0;
+      counts[key] = 0;
+    }
+
+    for (const rec of this.records) {
+      for (const key of CRITERIA_KEYS) {
+        const val = rec.criteriaScores ? rec.criteriaScores[key] : null;
+        if (typeof val === 'number') {
+          sums[key] += val;
+          counts[key] += 1;
+        }
+      }
+    }
+
+    const averages = {};
+    for (const key of CRITERIA_KEYS) {
+      averages[key] = counts[key] > 0
+        ? Number((sums[key] / counts[key]).toFixed(2))
+        : null;
+    }
+    return averages;
+  }
+
+  /**
+   * Identifies recurring weak criteria ordered from weakest to strongest.
+   */
+  getRecurringWeaknesses() {
+    const averages = this.getSkillAverages();
+    const freq = {};
+    for (const key of CRITERIA_KEYS) freq[key] = 0;
+
+    for (const rec of this.records) {
+      for (const w of (rec.weaknesses || [])) {
+        if (freq[w] !== undefined) freq[w] += 1;
+      }
+    }
+
+    return CRITERIA_KEYS
+      .filter(key => averages[key] !== null)
+      .map(key => ({
+        criterion: key,
+        averageScore: averages[key],
+        flaggedCount: freq[key]
+      }))
+      .filter(item => item.averageScore < 4.0 || item.flaggedCount > 0)
+      .sort((a, b) => a.averageScore - b.averageScore || b.flaggedCount - a.flaggedCount);
+  }
+
+  /**
+   * Compares initial attempts vs most recent attempts, including unfamiliar-scenario blind tracking.
+   */
+  getProgressComparison() {
+    const total = this.records.length;
+    if (total === 0) {
+      return {
+        hasData: false,
+        totalAttempts: 0,
+        baselineAverage25: null,
+        recentAverage25: null,
+        delta25: null,
+        unfamiliarAverage25: null,
+        repeatRate: 0
+      };
+    }
+
+    const windowSize = Math.min(3, Math.max(1, Math.floor(total / 2) || 1));
+    const baselineSlice = this.records.slice(0, windowSize);
+    const recentSlice = this.records.slice(-windowSize);
+
+    const avg = (arr) => Number((arr.reduce((s, r) => s + r.scaledScore25, 0) / arr.length).toFixed(1));
+    const baselineAverage25 = avg(baselineSlice);
+    const recentAverage25 = avg(recentSlice);
+    const delta25 = total >= 2 ? Number((recentAverage25 - baselineAverage25).toFixed(1)) : 0;
+
+    // Unfamiliar scenarios: first attempt ever on each scenarioId (avoids confusing familiarity with growth)
+    const seenIds = new Set();
+    const firstAttemptRecords = [];
+    for (const rec of this.records) {
+      if (!seenIds.has(rec.scenarioId)) {
+        seenIds.add(rec.scenarioId);
+        firstAttemptRecords.push(rec);
+      }
+    }
+
+    const unfamiliarAverage25 = firstAttemptRecords.length > 0 ? avg(firstAttemptRecords) : null;
+    const repeatAttempts = total - seenIds.size;
+    const repeatRate = total > 0 ? Math.round((repeatAttempts / total) * 100) : 0;
+
+    return {
+      hasData: true,
+      totalAttempts: total,
+      uniqueScenarios: seenIds.size,
+      baselineAverage25,
+      recentAverage25,
+      delta25,
+      unfamiliarAverage25,
+      repeatRate
+    };
+  }
+
+  /**
+   * Compares initial vs latest attempt for a specific scenario.
+   */
+  getScenarioComparison(scenarioId) {
+    const matching = this.records.filter(r => r.scenarioId === scenarioId);
+    if (matching.length === 0) return null;
+    const initial = matching[0];
+    const latest = matching[matching.length - 1];
+    return {
+      scenarioId,
+      attempts: matching.length,
+      initialScore25: initial.scaledScore25,
+      latestScore25: latest.scaledScore25,
+      improvement25: Number((latest.scaledScore25 - initial.scaledScore25).toFixed(1))
+    };
+  }
+
+  getSummaryStats() {
+    const total = this.records.length;
+    const categoryCounts = {};
+    const completedScenarioIds = new Set();
+    let totalScore = 0;
+    let totalDuration = 0;
+
+    for (const rec of this.records) {
+      completedScenarioIds.add(rec.scenarioId);
+      categoryCounts[rec.category] = (categoryCounts[rec.category] || 0) + 1;
+      totalScore += rec.scaledScore25;
+      totalDuration += rec.durationSeconds || 0;
+    }
+
+    return {
+      totalCompleted: total,
+      uniqueCompletedCount: completedScenarioIds.size,
+      completedScenarioIds: Array.from(completedScenarioIds),
+      averageScore25: total > 0 ? Number((totalScore / total).toFixed(1)) : 0,
+      averageDurationSeconds: total > 0 ? Math.round(totalDuration / total) : 0,
+      categoryCounts,
+      skillAverages: this.getSkillAverages(),
+      recurringWeaknesses: this.getRecurringWeaknesses(),
+      comparison: this.getProgressComparison()
+    };
+  }
+
+  /**
+   * Recommends next scenarios based on weakest skill and unattempted scenario pool.
+   */
+  getRecommendations(allScenarios = [], targetLevel = 'C1', limit = 3) {
+    const completedSet = new Set(this.records.map(r => r.scenarioId));
+    const weaknesses = this.getRecurringWeaknesses();
+    const topWeakness = weaknesses[0]?.criterion || null;
+
+    const preferredCategoryMap = {
+      clarity: 'explaining-complex-ideas',
+      coherence: 'structured-discussion',
+      argumentation: 'persuasion-rhetoric',
+      adaptability: 'professional-communication',
+      interaction: 'spontaneous-communication'
+    };
+
+    const preferredCategory = topWeakness ? preferredCategoryMap[topWeakness] : 'structured-discussion';
+
+    const scoredCandidates = allScenarios.map(sc => {
+      let priority = 0;
+      if (!completedSet.has(sc.id)) priority += 10;
+      if (sc.level === targetLevel) priority += 4;
+      if (sc.category === preferredCategory) priority += 6;
+      if (topWeakness && Array.isArray(sc.assessmentCriteria) && sc.assessmentCriteria.includes(topWeakness)) {
+        priority += 3;
+      }
+      return { scenario: sc, priority };
+    });
+
+    scoredCandidates.sort((a, b) => b.priority - a.priority);
+
+    return {
+      focusCriterion: topWeakness,
+      preferredCategory,
+      exercises: scoredCandidates.slice(0, limit).map(item => item.scenario)
+    };
+  }
+}
+
+
+
+/**
+ * FluentEdge Communication Lab — Stage 4 UI Controller
+ *
+ * Orchestrates the 6-component dashboard, exercise selector, multi-turn
+ * session workspace (Practice & Challenge modes), speech dictation + text
+ * fallback, evidence-linked assessment report, and progress analytics view.
+ */
+const COMM_COMPONENTS = [
+  {
+    id: 'structured-discussion',
+    name: 'Structured Discussions',
+    shortDesc: 'Formulate positions, defend arguments, handle counterarguments, and synthesize nuanced conclusions.',
+    icon: '💬',
+    badge: 'Debate & Synthesis'
+  },
+  {
+    id: 'professional-communication',
+    name: 'Professional Communication',
+    shortDesc: 'Navigate meetings, negotiations, conflict resolution, senior interviews, and diplomatic feedback.',
+    icon: '💼',
+    badge: 'Workplace Agility'
+  },
+  {
+    id: 'explaining-complex-ideas',
+    name: 'Explaining Complex Ideas',
+    shortDesc: 'Adapt technical, scientific, or economic concepts for the general public, students, or specialists.',
+    icon: '💡',
+    badge: 'Audience Adaptation'
+  },
+  {
+    id: 'spontaneous-communication',
+    name: 'Spontaneous Communication',
+    shortDesc: 'Respond under pressure to hidden follow-ups, sudden pivots, ambiguity, and sharp objections.',
+    icon: '⚡',
+    badge: 'Unscripted Agility'
+  },
+  {
+    id: 'persuasion-rhetoric',
+    name: 'Persuasion & Rhetoric',
+    shortDesc: 'Apply concession, qualification, reframing, and diplomatic disagreement to win over skeptics.',
+    icon: '🎯',
+    badge: 'Strategic Rhetoric'
+  },
+  {
+    id: 'performance-progress',
+    name: 'Performance & Progress',
+    shortDesc: 'Track skill trends across the 5 communicative criteria, spot recurring weaknesses, and review history.',
+    icon: '📈',
+    badge: 'Analytics & Growth'
+  }
+];
+
+const AUDIENCE_OPTIONS = [
+  { id: 'general-public', label: 'General Public', hint: 'Plain analogies, minimal jargon' },
+  { id: 'university-students', label: 'University Students', hint: 'Structured conceptual depth' },
+  { id: 'subject-specialists', label: 'Subject Specialists', hint: 'Technical precision & caveats' }
+];
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function formatDurationClock(totalSeconds) {
+  const sec = Math.max(0, Math.round(Number(totalSeconds) || 0));
+  const mins = Math.floor(sec / 60);
+  const rem = sec % 60;
+  return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
+class CommunicationLabController {
+  constructor({
+    container,
+    speechEngine = null,
+    targetLevel = 'C1',
+    extraScenarios = [],
+    progressTracker = null,
+    onExitLab = null
+  } = {}) {
+    this.container = container;
+    this.speechEngine = speechEngine;
+    this.targetLevel = targetLevel === 'C2' ? 'C2' : 'C1';
+    this.progress = progressTracker || new CommunicationProgressTracker();
+    this.onExitLab = typeof onExitLab === 'function' ? onExitLab : null;
+
+    this.scenarios = [
+      ...COMM_DISCUSSIONS,
+      ...COMM_PROFESSIONAL,
+      ...COMM_EXPLANATIONS,
+      ...COMM_SPONTANEOUS,
+      ...COMM_PERSUASION,
+      ...extraScenarios
+    ];
+
+    // UI State
+    this.view = 'dashboard'; // 'dashboard' | 'selector' | 'session' | 'report' | 'progress'
+    this.selectedCategory = 'structured-discussion';
+    this.filterLevel = 'ALL'; // 'ALL' | 'C1' | 'C2'
+    this.searchQuery = '';
+    this.selectedMode = 'practice'; // 'practice' | 'challenge'
+    this.selectedAudience = 'general-public';
+    this.prepSecondsOption = 0;
+    this.responseTimerOption = 0;
+
+    // Active Session & Dictation State
+    this.session = null;
+    this.lastEvaluation = null;
+    this.lastTurnCoaching = null;
+    this.currentInputMode = 'text';
+    this.lastDictationMetrics = null;
+    this.isDictating = false;
+    this.dictationError = '';
+    this.interimTranscript = '';
+    this._draftText = '';
+    this._dictationBaseText = '';
+  }
+
+  registerExtraScenarios(list = []) {
+    if (!Array.isArray(list) || list.length === 0) return;
+    const existingIds = new Set(this.scenarios.map(s => s.id));
+    for (const sc of list) {
+      if (sc && sc.id && !existingIds.has(sc.id)) {
+        this.scenarios.push(sc);
+        existingIds.add(sc.id);
+      }
+    }
+    if (this.container && this.view === 'dashboard') {
+      this.render();
+    }
+  }
+
+  setTargetLevel(level) {
+    this.targetLevel = level === 'C2' ? 'C2' : 'C1';
+  }
+
+  cleanupActiveMedia() {
+    if (this.isDictating && this.speechEngine && this.speechEngine.stopFreeDictation) {
+      this.speechEngine.stopFreeDictation();
+    }
+    this.isDictating = false;
+    if (this.speechEngine && this.speechEngine.stopSpeakingModel) {
+      this.speechEngine.stopSpeakingModel();
+    }
+    if (this.session) {
+      this.session.stopTimers();
+    }
+  }
+
+  getScenariosForCategory(categoryId) {
+    return this.scenarios.filter(s => s.category === categoryId);
+  }
+
+  getScenarioById(id) {
+    return this.scenarios.find(s => s.id === id) || null;
+  }
+
+  render() {
+    if (!this.container) return;
+
+    if (this.view === 'dashboard') {
+      this.renderDashboard();
+    } else if (this.view === 'selector') {
+      this.renderSelector();
+    } else if (this.view === 'session') {
+      this.renderSession();
+    } else if (this.view === 'report') {
+      this.renderReport();
+    } else if (this.view === 'progress') {
+      this.renderProgress();
+    }
+  }
+
+  // ==========================================================================
+  // 1. MAIN DASHBOARD (6 COMPONENT CARDS)
+  // ==========================================================================
+
+  renderDashboard() {
+    const stats = this.progress.getSummaryStats();
+    const completedIds = new Set(stats.completedScenarioIds || []);
+    const recs = this.progress.getRecommendations(this.scenarios, this.targetLevel, 2);
+
+    const cardsHtml = COMM_COMPONENTS.map(comp => {
+      if (comp.id === 'performance-progress') {
+        return `
+          <article class="comm-component-card comm-card-analytics" data-component="${comp.id}">
+            <div class="comm-card-top">
+              <span class="comm-card-icon" aria-hidden="true">${comp.icon}</span>
+              <span class="comm-card-badge">${escapeHtml(comp.badge)}</span>
+            </div>
+            <h3>${escapeHtml(comp.name)}</h3>
+            <p class="comm-card-desc">${escapeHtml(comp.shortDesc)}</p>
+            <div class="comm-card-meta">
+              <span>${stats.totalCompleted} session${stats.totalCompleted === 1 ? '' : 's'} logged</span>
+              <span>Avg: ${stats.totalCompleted > 0 ? `${stats.averageScore25}/25` : '—'}</span>
+            </div>
+            <button type="button" class="btn btn-primary comm-open-progress-btn">
+              Open Progress Analytics →
+            </button>
+          </article>
+        `;
+      }
+
+      const pool = this.getScenariosForCategory(comp.id);
+      const doneCount = pool.filter(s => completedIds.has(s.id)).length;
+      const isAvailable = pool.length > 0;
+
+      return `
+        <article class="comm-component-card ${!isAvailable ? 'comm-card-upcoming' : ''}" data-component="${comp.id}">
+          <div class="comm-card-top">
+            <span class="comm-card-icon" aria-hidden="true">${comp.icon}</span>
+            <span class="comm-card-badge">${escapeHtml(comp.badge)}</span>
+          </div>
+          <h3>${escapeHtml(comp.name)}</h3>
+          <p class="comm-card-desc">${escapeHtml(comp.shortDesc)}</p>
+          <div class="comm-card-meta">
+            <span>${pool.length} Scenario${pool.length === 1 ? '' : 's'}</span>
+            <span>${isAvailable ? `${doneCount}/${pool.length} Completed` : 'Scheduled V1.1'}</span>
+          </div>
+          <button type="button" class="btn ${isAvailable ? 'btn-primary' : 'btn-secondary'} comm-select-category-btn"
+            data-category="${comp.id}" ${!isAvailable ? 'disabled aria-disabled="true"' : ''}>
+            ${isAvailable ? 'Browse &amp; Start →' : 'Coming in Stage 4 (V1.1)'}
+          </button>
+        </article>
+      `;
+    }).join('');
+
+    const recHtml = recs.exercises.length > 0 ? `
+      <div class="comm-quick-rec-bar">
+        <div class="comm-rec-info">
+          <span class="comm-rec-pill">Recommended Next</span>
+          <span>${recs.focusCriterion
+            ? `Targeted focus on <strong>${escapeHtml(COMM_CRITERIA_META[recs.focusCriterion]?.name || recs.focusCriterion)}</strong>:`
+            : `Suggested ${this.targetLevel} practice:`}</span>
+        </div>
+        <div class="comm-rec-actions">
+          ${recs.exercises.map(sc => `
+            <button type="button" class="btn btn-secondary btn-sm comm-quick-launch-btn" data-scenario-id="${escapeHtml(sc.id)}">
+              <span>${escapeHtml(sc.level)} · ${escapeHtml(sc.title)}</span>
+            </button>
+          `).join('')}
+        </div>
+      </div>
+    ` : '';
+
+    this.container.innerHTML = `
+      <div class="comm-header-bar">
+        <div class="panel-title">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--gold-primary)" stroke-width="2" aria-hidden="true">
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+          </svg>
+          <div>
+            <h2 id="commLabHeading">Communication Lab</h2>
+            <p class="comm-subtitle">Develop spontaneous responsiveness, argumentation, diplomacy, and audience adaptation in realistic C1–C2 interactions.</p>
+          </div>
+        </div>
+        <div class="comm-header-stats">
+          ${this.onExitLab ? `
+            <button type="button" class="btn btn-secondary btn-sm comm-exit-lab-btn">
+              ← Essay &amp; Speaking Studio
+            </button>
+          ` : ''}
+          <div class="comm-stat-pill">
+            <span class="comm-stat-val">${stats.totalCompleted}</span>
+            <span class="comm-stat-lbl">Completed</span>
+          </div>
+          <div class="comm-stat-pill">
+            <span class="comm-stat-val">${stats.totalCompleted > 0 ? stats.averageScore25 : '—'}</span>
+            <span class="comm-stat-lbl">Avg / 25</span>
+          </div>
+        </div>
+      </div>
+
+      ${recHtml}
+
+      <div class="comm-components-grid">
+        ${cardsHtml}
+      </div>
+    `;
+
+    this.container.querySelector('.comm-exit-lab-btn')?.addEventListener('click', () => {
+      if (this.onExitLab) this.onExitLab();
+    });
+
+    this.container.querySelectorAll('.comm-select-category-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const cat = btn.getAttribute('data-category');
+        if (!cat) return;
+        this.selectedCategory = cat;
+        this.filterLevel = 'ALL';
+        this.searchQuery = '';
+        this.view = 'selector';
+        this.render();
+      });
+    });
+
+    const progBtn = this.container.querySelector('.comm-open-progress-btn');
+    if (progBtn) {
+      progBtn.addEventListener('click', () => {
+        this.view = 'progress';
+        this.render();
+      });
+    }
+
+    this.container.querySelectorAll('.comm-quick-launch-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const sc = this.getScenarioById(btn.getAttribute('data-scenario-id'));
+        if (sc) this.startScenario(sc);
+      });
+    });
+  }
+
+  // ==========================================================================
+  // 2. EXERCISE SELECTOR
+  // ==========================================================================
+
+  renderSelector() {
+    const comp = COMM_COMPONENTS.find(c => c.id === this.selectedCategory) || COMM_COMPONENTS[0];
+    const completedIds = new Set(this.progress.getSummaryStats().completedScenarioIds || []);
+    const allInCategory = this.getScenariosForCategory(this.selectedCategory);
+
+    const filtered = allInCategory.filter(sc => {
+      if (this.filterLevel !== 'ALL' && sc.level !== this.filterLevel) return false;
+      if (this.searchQuery.trim()) {
+        const q = this.searchQuery.toLowerCase();
+        const hay = `${sc.title} ${sc.domain} ${sc.context} ${sc.subCategory || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const isExplanation = this.selectedCategory === 'explaining-complex-ideas';
+
+    this.container.innerHTML = `
+      <div class="comm-subpage-header">
+        <button type="button" class="btn btn-secondary btn-sm comm-back-dashboard-btn">
+          ← Communication Lab Dashboard
+        </button>
+        <div class="comm-subpage-title">
+          <span class="comm-inline-icon" aria-hidden="true">${comp.icon}</span>
+          <div>
+            <h2>${escapeHtml(comp.name)}</h2>
+            <p>${escapeHtml(comp.shortDesc)}</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Session Configuration Bar -->
+      <div class="comm-config-bar">
+        <div class="comm-config-group">
+          <span class="comm-config-label">Mode:</span>
+          <div class="comm-segmented" role="group" aria-label="Practice or Challenge Mode">
+            <button type="button" class="comm-seg-btn ${this.selectedMode === 'practice' ? 'active' : ''}" data-mode="practice" title="No time pressure, immediate per-turn coaching">
+              Practice Mode
+            </button>
+            <button type="button" class="comm-seg-btn ${this.selectedMode === 'challenge' ? 'active' : ''}" data-mode="challenge" title="Follow-ups stay hidden; final assessment report">
+              Challenge Mode
+            </button>
+          </div>
+        </div>
+
+        <div class="comm-config-group">
+          <span class="comm-config-label">Difficulty:</span>
+          <div class="comm-segmented" role="group" aria-label="CEFR Level Filter">
+            <button type="button" class="comm-seg-btn ${this.filterLevel === 'ALL' ? 'active' : ''}" data-level="ALL">All</button>
+            <button type="button" class="comm-seg-btn ${this.filterLevel === 'C1' ? 'active' : ''}" data-level="C1">C1</button>
+            <button type="button" class="comm-seg-btn ${this.filterLevel === 'C2' ? 'active' : ''}" data-level="C2">C2</button>
+          </div>
+        </div>
+
+        <div class="comm-config-group">
+          <label class="comm-config-label" for="commPrepSelect">Prep:</label>
+          <select id="commPrepSelect" class="comm-select">
+            <option value="0" ${this.prepSecondsOption === 0 ? 'selected' : ''}>None</option>
+            <option value="15" ${this.prepSecondsOption === 15 ? 'selected' : ''}>15s</option>
+            <option value="30" ${this.prepSecondsOption === 30 ? 'selected' : ''}>30s</option>
+            <option value="45" ${this.prepSecondsOption === 45 ? 'selected' : ''}>45s</option>
+          </select>
+        </div>
+
+        <div class="comm-config-group">
+          <label class="comm-config-label" for="commTimerSelect">Advisory Timer:</label>
+          <select id="commTimerSelect" class="comm-select" title="Configurable advisory pace guide (never auto-penalizes thoughtful responses)">
+            <option value="0" ${this.responseTimerOption === 0 ? 'selected' : ''}>Untimed</option>
+            <option value="60" ${this.responseTimerOption === 60 ? 'selected' : ''}>60s / turn</option>
+            <option value="120" ${this.responseTimerOption === 120 ? 'selected' : ''}>120s / turn</option>
+            <option value="180" ${this.responseTimerOption === 180 ? 'selected' : ''}>180s / turn</option>
+          </select>
+        </div>
+
+        ${isExplanation ? `
+          <div class="comm-config-group">
+            <label class="comm-config-label" for="commAudienceSelect">Audience:</label>
+            <select id="commAudienceSelect" class="comm-select">
+              ${AUDIENCE_OPTIONS.map(a => `
+                <option value="${a.id}" ${this.selectedAudience === a.id ? 'selected' : ''}>${escapeHtml(a.label)}</option>
+              `).join('')}
+            </select>
+          </div>
+        ` : ''}
+
+        <div class="comm-config-search">
+          <input type="search" id="commSearchInput" class="comm-search-input"
+            placeholder="Filter topics or domains…" value="${escapeHtml(this.searchQuery)}" aria-label="Filter scenarios">
+        </div>
+      </div>
+
+      <div class="comm-scenario-list">
+        ${filtered.length === 0 ? `
+          <div class="comm-empty-state">No scenarios match the current filter. Try resetting level or search terms.</div>
+        ` : filtered.map(sc => {
+          const isDone = completedIds.has(sc.id);
+          const mins = Math.max(1, Math.round((sc.suggestedDuration || 180) / 60));
+          return `
+            <div class="comm-scenario-card ${isDone ? 'is-completed' : ''}">
+              <div class="comm-scenario-main">
+                <div class="comm-scenario-pills">
+                  <span class="cefr-pill ${sc.level === 'C2' ? 'badge-c2' : 'badge-c1'}">${escapeHtml(sc.level)}</span>
+                  <span class="comm-domain-pill">${escapeHtml(sc.subCategory || sc.domain)}</span>
+                  <span class="comm-duration-pill">~${mins} min · ${(sc.turns?.length || 0) + 1} turn${(sc.turns?.length || 0) > 0 ? 's' : ''}</span>
+                  ${isDone ? '<span class="comm-done-pill">✓ Completed</span>' : ''}
+                </div>
+                <h3>${escapeHtml(sc.title)}</h3>
+                <p class="comm-scenario-context">${escapeHtml(sc.context)}</p>
+                <div class="comm-scenario-role"><strong>Your Role:</strong> ${escapeHtml(sc.role)}</div>
+              </div>
+              <div class="comm-scenario-action">
+                <button type="button" class="btn btn-primary comm-start-scenario-btn" data-scenario-id="${escapeHtml(sc.id)}">
+                  Start Exercise →
+                </button>
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
+
+    this.container.querySelector('.comm-back-dashboard-btn')?.addEventListener('click', () => {
+      this.view = 'dashboard';
+      this.render();
+    });
+
+    this.container.querySelectorAll('[data-mode]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        this.selectedMode = btn.getAttribute('data-mode');
+        this.renderSelector();
+      });
+    });
+
+    this.container.querySelectorAll('[data-level]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        this.filterLevel = btn.getAttribute('data-level');
+        this.renderSelector();
+      });
+    });
+
+    this.container.querySelector('#commPrepSelect')?.addEventListener('change', (e) => {
+      this.prepSecondsOption = Number(e.target.value) || 0;
+    });
+
+    this.container.querySelector('#commTimerSelect')?.addEventListener('change', (e) => {
+      this.responseTimerOption = Number(e.target.value) || 0;
+    });
+
+    this.container.querySelector('#commAudienceSelect')?.addEventListener('change', (e) => {
+      this.selectedAudience = e.target.value;
+    });
+
+    this.container.querySelector('#commSearchInput')?.addEventListener('input', (e) => {
+      this.searchQuery = e.target.value;
+      this.renderSelector();
+      const input = this.container.querySelector('#commSearchInput');
+      if (input) {
+        input.focus();
+        input.setSelectionRange(input.value.length, input.value.length);
+      }
+    });
+
+    this.container.querySelectorAll('.comm-start-scenario-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const sc = this.getScenarioById(btn.getAttribute('data-scenario-id'));
+        if (sc) this.startScenario(sc);
+      });
+    });
+  }
+
+  // ==========================================================================
+  // 3. ACTIVE SESSION INTERFACE
+  // ==========================================================================
+
+  startScenario(scenario) {
+    this.cleanupActiveMedia();
+    this.selectedCategory = scenario.category;
+    this.lastEvaluation = null;
+    this.lastTurnCoaching = null;
+    this._draftText = '';
+    this.interimTranscript = '';
+    this.dictationError = '';
+    this.currentInputMode = 'text';
+    this.lastDictationMetrics = null;
+
+    const prepSec = this.selectedMode === 'challenge' && this.prepSecondsOption === 0
+      ? (scenario.prepTime || 0)
+      : this.prepSecondsOption;
+
+    this.session = new CommunicationSession({
+      scenario,
+      mode: this.selectedMode,
+      level: scenario.level,
+      audience: scenario.category === 'explaining-complex-ideas' ? this.selectedAudience : null,
+      prepSeconds: prepSec,
+      responseTimerSeconds: this.responseTimerOption
+    });
+
+    this.session.onTick = (tickInfo) => this.updateTimerDisplay(tickInfo);
+    this.session.onStateChange = ({ status }) => {
+      if (status === 'active' && this.view === 'session') {
+        const prepBanner = this.container.querySelector('#commPrepBanner');
+        if (prepBanner) prepBanner.style.display = 'none';
+      }
+    };
+    this.session.startTimers();
+
+    this.view = 'session';
+    this.render();
+  }
+
+  updateTimerDisplay(tickInfo) {
+    const badge = this.container?.querySelector('#commTimerBadge');
+    if (!badge) return;
+    if (tickInfo.status === 'prep') {
+      badge.textContent = `Prep: ${formatDurationClock(tickInfo.prepRemainingSeconds)}`;
+      badge.className = 'comm-timer-badge is-prep';
+    } else if (tickInfo.advisoryLimitSeconds > 0) {
+      badge.textContent = `${formatDurationClock(tickInfo.turnElapsedSeconds)} / ${formatDurationClock(tickInfo.advisoryLimitSeconds)} (advisory)`;
+      badge.className = `comm-timer-badge ${tickInfo.overAdvisoryLimit ? 'is-over-advisory' : ''}`;
+    } else {
+      badge.textContent = `Elapsed: ${formatDurationClock(tickInfo.turnElapsedSeconds)}`;
+      badge.className = 'comm-timer-badge';
+    }
+  }
+
+  renderSession() {
+    if (!this.session) {
+      this.view = 'dashboard';
+      this.render();
+      return;
+    }
+
+    const sc = this.session.scenario;
+    const visibleTurns = this.session.getVisibleTurns();
+    const currentTurn = this.session.getCurrentTurn();
+    const totalTurns = this.session.getTotalTurns();
+    const hiddenFuture = this.session.areUpcomingTurnsHidden();
+    const isFinalTurn = this.session.currentTurnIndex === totalTurns - 1;
+    const isExplanation = sc.category === 'explaining-complex-ideas';
+
+    const audienceObj = isExplanation
+      ? AUDIENCE_OPTIONS.find(a => a.id === this.session.audience) || AUDIENCE_OPTIONS[0]
+      : null;
+
+    const historyThreadHtml = visibleTurns.map(turn => {
+      const submitted = this.session.responses.find(r => r.turnIndex === turn.index);
+      const isCurrent = currentTurn && turn.index === currentTurn.index;
+
+      return `
+        <div class="comm-turn-block ${isCurrent ? 'is-current' : 'is-past'}">
+          <div class="comm-interlocutor-msg">
+            <div class="comm-turn-header">
+              <span class="comm-turn-badge">${escapeHtml(turn.label)} (${turn.index + 1}/${totalTurns})</span>
+              <button type="button" class="btn btn-secondary btn-xs comm-speak-prompt-btn" data-prompt="${escapeHtml(turn.prompt)}" title="Listen to prompt audio">
+                🔊 Listen
+              </button>
+            </div>
+            <p class="comm-prompt-text">${escapeHtml(turn.prompt)}</p>
+          </div>
+          ${submitted ? `
+            <div class="comm-learner-msg">
+              <div class="comm-learner-meta">
+                <span>Your Response (${submitted.inputMode === 'speech' ? 'Spoken' : submitted.inputMode === 'mixed' ? 'Spoken + Edited' : 'Typed'})</span>
+                <span>${submitted.text.split(/\s+/).filter(Boolean).length} words · ${submitted.elapsedSeconds}s</span>
+              </div>
+              <p>${escapeHtml(submitted.text)}</p>
+            </div>
+          ` : ''}
+        </div>
+      `;
+    }).join('');
+
+    const coachingHtml = this.lastTurnCoaching && this.session.mode === 'practice' ? `
+      <div class="comm-practice-coaching" role="status">
+        <div class="comm-coaching-title">Practice Mode Turn Coaching (${this.lastTurnCoaching.wordCount} words)</div>
+        ${this.lastTurnCoaching.strengths.length > 0 ? `
+          <ul class="comm-coaching-list is-good">
+            ${this.lastTurnCoaching.strengths.map(s => `<li>✓ ${escapeHtml(s)}</li>`).join('')}
+          </ul>
+        ` : ''}
+        ${this.lastTurnCoaching.tips.length > 0 ? `
+          <ul class="comm-coaching-list is-tip">
+            ${this.lastTurnCoaching.tips.map(t => `<li>→ ${escapeHtml(t)}</li>`).join('')}
+          </ul>
+        ` : ''}
+      </div>
+    ` : '';
+
+    const vocabChipsHtml = Array.isArray(sc.vocabularySupport) && sc.vocabularySupport.length > 0 ? `
+      <div class="comm-vocab-support">
+        <span class="comm-vocab-label">Optional Register Lexis (click to hear):</span>
+        <div class="comm-vocab-chips">
+          ${sc.vocabularySupport.map(w => `
+            <button type="button" class="comm-vocab-pill" data-speak-vocab="${escapeHtml(w)}" title="Listen to pronunciation">
+              🔊 ${escapeHtml(w)}
+            </button>
+          `).join('')}
+        </div>
+      </div>
+    ` : '';
+
+    const draftWords = this._draftText.trim() ? this._draftText.trim().split(/\s+/).length : 0;
+
+    this.container.innerHTML = `
+      <div class="comm-session-topbar">
+        <button type="button" class="btn btn-secondary btn-sm comm-exit-session-btn">← Exit Exercise</button>
+        <div class="comm-session-badges">
+          <span class="cefr-pill ${sc.level === 'C2' ? 'badge-c2' : 'badge-c1'}">${escapeHtml(sc.level)}</span>
+          <span class="comm-mode-pill">${this.session.mode === 'challenge' ? 'Challenge Mode' : 'Practice Mode'}</span>
+          <span class="comm-progress-pill">Turn ${this.session.currentTurnIndex + 1} of ${totalTurns}</span>
+          <span id="commTimerBadge" class="comm-timer-badge ${this.session.status === 'prep' ? 'is-prep' : ''}">
+            ${this.session.status === 'prep'
+              ? `Prep: ${formatDurationClock(this.session.prepRemainingSeconds)}`
+              : `Elapsed: ${formatDurationClock(this.session.turnElapsedSeconds)}`}
+          </span>
+        </div>
+      </div>
+
+      <div class="comm-session-grid">
+        <!-- Left Brief Column -->
+        <aside class="comm-brief-card">
+          <h3>${escapeHtml(sc.title)}</h3>
+          <div class="comm-brief-field">
+            <span class="comm-field-lbl">Your Role</span>
+            <p>${escapeHtml(sc.role)}</p>
+          </div>
+          <div class="comm-brief-field">
+            <span class="comm-field-lbl">Scenario Context</span>
+            <p>${escapeHtml(sc.context)}</p>
+          </div>
+          ${audienceObj ? `
+            <div class="comm-brief-field">
+              <span class="comm-field-lbl">Target Audience</span>
+              ${this.session.responses.length === 0 ? `
+                <select id="commSessionAudienceSelect" class="comm-select" aria-label="Target Audience for Explanation" style="width: 100%; margin: 0.25rem 0;">
+                  ${AUDIENCE_OPTIONS.map(a => `
+                    <option value="${a.id}" ${this.session.audience === a.id ? 'selected' : ''}>${escapeHtml(a.label)} — ${escapeHtml(a.hint)}</option>
+                  `).join('')}
+                </select>
+              ` : `
+                <p><strong>${escapeHtml(audienceObj.label)}</strong> — ${escapeHtml(audienceObj.hint)}</p>
+              `}
+            </div>
+          ` : ''}
+          ${Array.isArray(sc.rhetoricalStrategies) && sc.rhetoricalStrategies.length > 0 ? `
+            <div class="comm-brief-field">
+              <span class="comm-field-lbl">Key Rhetorical Strategies</span>
+              <div class="comm-vocab-chips">
+                ${sc.rhetoricalStrategies.map(st => `<span class="comm-domain-pill">${escapeHtml(st)}</span>`).join('')}
+              </div>
+            </div>
+          ` : ''}
+          <div class="comm-brief-field">
+            <span class="comm-field-lbl">Communication Objectives</span>
+            <ul class="comm-objectives-list">
+              ${sc.objectives.map(o => `<li>${escapeHtml(o)}</li>`).join('')}
+            </ul>
+          </div>
+          ${vocabChipsHtml}
+        </aside>
+
+        <!-- Right Interactive Conversation & Composer -->
+        <div class="comm-workspace-col">
+          ${this.session.status === 'prep' ? `
+            <div id="commPrepBanner" class="comm-prep-banner">
+              <div>
+                <strong>Preparation Window Active</strong> — Organize your key points. You can start responding immediately whenever ready.
+              </div>
+              <button type="button" class="btn btn-primary btn-sm comm-skip-prep-btn">Begin Response Now</button>
+            </div>
+          ` : ''}
+
+          <div class="comm-thread-box">
+            ${historyThreadHtml}
+            ${hiddenFuture ? `
+              <div class="comm-hidden-turns-notice">
+                🔒 ${totalTurns - visibleTurns.length} upcoming follow-up turn${totalTurns - visibleTurns.length === 1 ? '' : 's'} hidden until you submit this response.
+              </div>
+            ` : ''}
+          </div>
+
+          ${coachingHtml}
+
+          <div class="comm-composer-card">
+            <div class="comm-composer-toolbar">
+              <div class="comm-mic-controls">
+                <button type="button" id="commMicToggleBtn" class="btn ${this.isDictating ? 'btn-crimson' : 'btn-emerald'} btn-sm">
+                  ${this.isDictating ? '⏹ Stop Dictation' : '🎙 Speak Response'}
+                </button>
+                <canvas id="commVisualizerCanvas" class="comm-visualizer" width="160" height="32" style="display: ${this.isDictating ? 'block' : 'none'};"></canvas>
+                <span class="comm-mic-status">${this.isDictating ? 'Listening… speak naturally (editable below)' : 'Voice dictation or typed response'}</span>
+              </div>
+              <span id="commDraftWordCount" class="comm-word-counter">${draftWords} words</span>
+            </div>
+
+            ${this.dictationError ? `<div class="comm-inline-alert" role="alert">${escapeHtml(this.dictationError)}</div>` : ''}
+            ${this.interimTranscript ? `<div class="comm-interim-preview">Hearing: <em>${escapeHtml(this.interimTranscript)}</em></div>` : ''}
+
+            <textarea id="commResponseInput" class="comm-response-textarea" rows="5"
+              placeholder="Respond directly in character here—or click 'Speak Response' to dictate and refine your transcript..."
+              aria-label="Your communication response">${escapeHtml(this._draftText)}</textarea>
+
+            <div class="comm-composer-footer">
+              <span class="comm-timer-note">Timers are advisory only and never penalize thoughtful answers.</span>
+              <button type="button" id="commSubmitTurnBtn" class="btn btn-primary">
+                ${isFinalTurn ? 'Complete &amp; Evaluate Session' : 'Submit &amp; Continue →'}
+                <kbd class="hotkey-badge">Ctrl+↵</kbd>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    // Wire session events
+    this.container.querySelector('.comm-exit-session-btn')?.addEventListener('click', () => {
+      this.cleanupActiveMedia();
+      this.session = null;
+      this.view = 'selector';
+      this.render();
+    });
+
+    this.container.querySelector('.comm-skip-prep-btn')?.addEventListener('click', () => {
+      this.session?.startActivePhase();
+      this.renderSession();
+    });
+
+    this.container.querySelectorAll('.comm-speak-prompt-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const promptText = btn.getAttribute('data-prompt');
+        if (promptText && this.speechEngine) {
+          this.speechEngine.speakText(promptText, 0.95);
+        }
+      });
+    });
+
+    this.container.querySelectorAll('.comm-vocab-pill').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const word = btn.getAttribute('data-speak-vocab');
+        if (word && this.speechEngine) {
+          this.speechEngine.speakVocabWord(word, 0.85);
+        }
+      });
+    });
+
+    const textarea = this.container.querySelector('#commResponseInput');
+    const wordCounter = this.container.querySelector('#commDraftWordCount');
+    if (textarea) {
+      textarea.addEventListener('input', () => {
+        this._draftText = textarea.value;
+        if (this.currentInputMode === 'speech') {
+          this.currentInputMode = 'mixed';
+        }
+        if (wordCounter) {
+          const count = this._draftText.trim() ? this._draftText.trim().split(/\s+/).length : 0;
+          wordCounter.textContent = `${count} words`;
+        }
+      });
+      textarea.addEventListener('keydown', (e) => {
+        if (e.ctrlKey && e.key === 'Enter') {
+          e.preventDefault();
+          this.handleSubmitCurrentTurn();
+        }
+      });
+    }
+
+    this.container.querySelector('#commMicToggleBtn')?.addEventListener('click', () => {
+      this.toggleDictation();
+    });
+
+    this.container.querySelector('#commSubmitTurnBtn')?.addEventListener('click', () => {
+      this.handleSubmitCurrentTurn();
+    });
+
+    this.container.querySelector('#commSessionAudienceSelect')?.addEventListener('change', (e) => {
+      const nextAud = e.target.value;
+      this.selectedAudience = nextAud;
+      if (this.session && this.session.setAudience(nextAud)) {
+        this.renderSession();
+      }
+    });
+  }
+
+  toggleDictation() {
+    if (!this.speechEngine || !this.speechEngine.startFreeDictation) {
+      this.dictationError = 'Speech engine unavailable; please type your response below.';
+      this.renderSession();
+      return;
+    }
+
+    if (this.isDictating) {
+      this.speechEngine.stopFreeDictation();
+      this.isDictating = false;
+      this.interimTranscript = '';
+      this.renderSession();
+      return;
+    }
+
+    if (this.session && this.session.status === 'prep') {
+      this.session.startActivePhase();
+    }
+
+    this.dictationError = '';
+    this._dictationBaseText = this._draftText.trim();
+    const canvas = this.container?.querySelector('#commVisualizerCanvas');
+
+    const started = this.speechEngine.startFreeDictation({
+      canvas,
+      onStart: () => {
+        this.isDictating = true;
+        this.currentInputMode = this._dictationBaseText ? 'mixed' : 'speech';
+        const btn = this.container?.querySelector('#commMicToggleBtn');
+        if (btn) {
+          btn.textContent = '⏹ Stop Dictation';
+          btn.classList.remove('btn-emerald');
+          btn.classList.add('btn-crimson');
+        }
+        if (canvas) canvas.style.display = 'block';
+        const statusEl = this.container?.querySelector('.comm-mic-status');
+        if (statusEl) statusEl.textContent = 'Listening… speak naturally (editable below)';
+      },
+      onTranscript: ({ finalText, interimText }) => {
+        this.interimTranscript = interimText || '';
+        const combined = [this._dictationBaseText, finalText].filter(Boolean).join(' ').trim();
+        this._draftText = combined;
+
+        const ta = this.container?.querySelector('#commResponseInput');
+        if (ta) ta.value = combined;
+
+        const wc = this.container?.querySelector('#commDraftWordCount');
+        if (wc) {
+          const count = combined ? combined.split(/\s+/).length : 0;
+          wc.textContent = `${count} words`;
+        }
+      },
+      onMetrics: (metrics) => {
+        this.lastDictationMetrics = metrics;
+      },
+      onError: (msg) => {
+        this.dictationError = msg;
+        this.isDictating = false;
+        this.interimTranscript = '';
+        this.renderSession();
+      },
+      onStop: ({ finalText, elapsedSeconds, wpm }) => {
+        this.isDictating = false;
+        this.interimTranscript = '';
+        if (wpm > 0) this.lastDictationMetrics = { elapsedSeconds, wpm };
+        if (finalText) {
+          this._draftText = [this._dictationBaseText, finalText].filter(Boolean).join(' ').trim();
+        }
+        if (this.view === 'session') this.renderSession();
+      }
+    });
+
+    if (!started) {
+      this.isDictating = false;
+    }
+  }
+
+  handleSubmitCurrentTurn() {
+    if (!this.session) return;
+    if (this.isDictating && this.speechEngine) {
+      this.speechEngine.stopFreeDictation();
+      this.isDictating = false;
+      this.interimTranscript = '';
+    }
+
+    const res = this.session.submitTurnResponse(this._draftText, {
+      inputMode: this.currentInputMode,
+      speechMetrics: this.lastDictationMetrics
+    });
+
+    if (!res.accepted) {
+      this.dictationError = res.error || 'Please enter a response before submitting.';
+      this.renderSession();
+      return;
+    }
+
+    this._draftText = '';
+    this.dictationError = '';
+    this.currentInputMode = 'text';
+    this.lastDictationMetrics = null;
+    this.lastTurnCoaching = res.turnCoaching || null;
+
+    if (res.completed && res.evaluation) {
+      this.lastEvaluation = res.evaluation;
+      this.progress.recordEvaluation(res.evaluation, {
+        durationSeconds: res.evaluation.totalDurationSeconds
+      });
+      this.view = 'report';
+    }
+    this.render();
+  }
+
+  // ==========================================================================
+  // 4. ASSESSMENT REPORT VIEW (TWO-LAYER ARCHITECTURE)
+  // ==========================================================================
+
+  renderReport() {
+    if (!this.lastEvaluation) {
+      this.view = 'dashboard';
+      this.render();
+      return;
+    }
+
+    const ev = this.lastEvaluation;
+    const { layerA, layerB } = ev;
+    const ling = layerA.linguisticMetrics;
+
+    const criteriaCardsHtml = Object.values(layerB.criteria).map(c => {
+      if (!c.applicable) {
+        return `
+          <div class="comm-criterion-card is-na">
+            <div class="comm-crit-head">
+              <span class="comm-crit-name">${escapeHtml(c.name)}</span>
+              <span class="comm-crit-score is-na-pill">N/A (Monologue)</span>
+            </div>
+            <p class="comm-crit-rationale">${escapeHtml(c.rationale)}</p>
+          </div>
+        `;
+      }
+
+      const pct = Math.round((c.score / 5) * 100);
+      return `
+        <div class="comm-criterion-card">
+          <div class="comm-crit-head">
+            <span class="comm-crit-name">${escapeHtml(c.name)}</span>
+            <span class="comm-crit-score">${c.score.toFixed(1)} / 5</span>
+          </div>
+          <div class="comm-crit-bar"><div class="comm-crit-fill" style="width: ${pct}%;"></div></div>
+          <p class="comm-crit-rationale">${escapeHtml(c.rationale)}</p>
+          ${c.evidence && c.evidence.length > 0 ? `
+            <div class="comm-evidence-list">
+              ${c.evidence.map(q => `<blockquote class="comm-evidence-quote">“${escapeHtml(q)}”</blockquote>`).join('')}
+            </div>
+          ` : ''}
+        </div>
+      `;
+    }).join('');
+
+    const recs = this.progress.getRecommendations(this.scenarios, ev.level, 2);
+
+    this.container.innerHTML = `
+      <div class="comm-subpage-header">
+        <button type="button" class="btn btn-secondary btn-sm comm-back-dashboard-btn">← Communication Lab Dashboard</button>
+        <div class="comm-subpage-title">
+          <h2>Communication Assessment Report</h2>
+          <p>${escapeHtml(ev.title)} · ${escapeHtml(ev.level)} · ${escapeHtml(ev.mode === 'challenge' ? 'Challenge Mode' : 'Practice Mode')} · Rubric v${escapeHtml(ev.rubricVersion)}</p>
+        </div>
+      </div>
+
+      <!-- Score & Band Hero -->
+      <div class="comm-report-hero">
+        <div class="comm-hero-score">
+          <div class="comm-score-big">${layerB.scaledScore25}<span>/25</span></div>
+          <div class="comm-score-sub">${layerB.percentage}% (${layerB.rawTotal}/${layerB.maxApplicable} applicable pts)</div>
+        </div>
+        <div class="comm-hero-band">
+          <span class="comm-band-pill">${escapeHtml(layerB.band.label)} (${escapeHtml(layerB.band.rangeLabel)})</span>
+          <p>${escapeHtml(layerB.band.description)}</p>
+          <span class="comm-band-disclaimer">Internal Communication Lab performance band (not an official CEFR exam certificate).</span>
+        </div>
+      </div>
+
+      <!-- Layer B: Communicative Performance -->
+      <section class="comm-report-section">
+        <h3 class="comm-section-heading">Layer B — Communicative Performance (5 Criteria)</h3>
+        <div class="comm-criteria-grid">
+          ${criteriaCardsHtml}
+        </div>
+      </section>
+
+      <!-- Weaknesses & Personalized Recommendations -->
+      <section class="comm-report-section comm-two-col">
+        <div class="comm-feedback-box">
+          <h4>Key Strengths</h4>
+          ${layerB.strengths.length > 0 ? `
+            <ul>${layerB.strengths.map(s => `<li><strong>${escapeHtml(s.name)} (${s.score}/5):</strong> ${escapeHtml(s.detail)}</li>`).join('')}</ul>
+          ` : '<p class="comm-muted">Complete more turns with explicit reasoning and examples to build clear strengths.</p>'}
+        </div>
+        <div class="comm-feedback-box">
+          <h4>Priority Growth Areas &amp; Next Steps</h4>
+          ${layerB.weaknesses.length > 0 ? `
+            <ul>${layerB.weaknesses.map(w => `<li><strong>${escapeHtml(w.name)} (${w.score}/5):</strong> ${escapeHtml(w.detail)}</li>`).join('')}</ul>
+          ` : '<p class="comm-muted">No major weaknesses flagged across applicable criteria.</p>'}
+          <p class="comm-rec-summary"><strong>Recommendation:</strong> ${escapeHtml(layerB.recommendations.summary)}</p>
+        </div>
+      </section>
+
+      <!-- Layer A: Linguistic Analysis (Kept Separate) -->
+      <section class="comm-report-section comm-layer-a-box">
+        <div class="comm-layer-a-header">
+          <h4>Layer A — Linguistic Analysis (Informational, Separate from Communicative Score)</h4>
+          <span>Reused from FluentEdge Linguistic Analyzer</span>
+        </div>
+        <div class="comm-layer-a-metrics">
+          <div class="comm-la-item"><span>Total Words</span><strong>${ling.wordCount}</strong></div>
+          <div class="comm-la-item"><span>Sentences</span><strong>${ling.sentenceCount}</strong></div>
+          <div class="comm-la-item"><span>Avg Words/Sentence</span><strong>${ling.avgSentenceLength}</strong></div>
+          <div class="comm-la-item"><span>Lexical Variety (TTR)</span><strong>${ling.typeTokenRatio}%</strong></div>
+          <div class="comm-la-item"><span>C1/C2 Syntax Patterns</span><strong>${ling.identifiedStructures.length}</strong></div>
+          <div class="comm-la-item"><span>Informal Register Flags</span><strong>${ling.informalMatches.length}</strong></div>
+          ${layerA.speechMetrics?.avgWpm ? `<div class="comm-la-item"><span>Spoken Pace</span><strong>${layerA.speechMetrics.avgWpm} WPM</strong></div>` : ''}
+        </div>
+      </section>
+
+      <div class="comm-report-actions">
+        <button type="button" class="btn btn-secondary comm-retry-scenario-btn">↻ Retry Scenario</button>
+        ${ev.category === 'explaining-complex-ideas' ? `
+          <button type="button" class="btn btn-secondary comm-switch-audience-btn">👥 Explain to Another Audience</button>
+        ` : ''}
+        ${recs.exercises[0] ? `
+          <button type="button" class="btn btn-primary comm-launch-rec-btn" data-scenario-id="${escapeHtml(recs.exercises[0].id)}">
+            Try Recommended: ${escapeHtml(recs.exercises[0].title)} →
+          </button>
+        ` : ''}
+        <button type="button" class="btn btn-secondary comm-open-progress-btn">View Progress Dashboard</button>
+      </div>
+    `;
+
+    this.container.querySelector('.comm-back-dashboard-btn')?.addEventListener('click', () => {
+      this.view = 'dashboard';
+      this.render();
+    });
+    this.container.querySelector('.comm-retry-scenario-btn')?.addEventListener('click', () => {
+      const sc = this.getScenarioById(ev.scenarioId);
+      if (sc) this.startScenario(sc);
+    });
+    this.container.querySelector('.comm-switch-audience-btn')?.addEventListener('click', () => {
+      const sc = this.getScenarioById(ev.scenarioId);
+      if (!sc) return;
+      const idx = AUDIENCE_OPTIONS.findIndex(a => a.id === this.selectedAudience);
+      this.selectedAudience = AUDIENCE_OPTIONS[(idx + 1) % AUDIENCE_OPTIONS.length].id;
+      this.startScenario(sc);
+    });
+    this.container.querySelector('.comm-launch-rec-btn')?.addEventListener('click', (e) => {
+      const sc = this.getScenarioById(e.currentTarget.getAttribute('data-scenario-id'));
+      if (sc) this.startScenario(sc);
+    });
+    this.container.querySelector('.comm-open-progress-btn')?.addEventListener('click', () => {
+      this.view = 'progress';
+      this.render();
+    });
+  }
+
+  // ==========================================================================
+  // 5. COMPONENT 6 — PERFORMANCE & PROGRESS DASHBOARD
+  // ==========================================================================
+
+  renderProgress() {
+    const stats = this.progress.getSummaryStats();
+    const history = this.progress.getHistory(20);
+    const comp = stats.comparison;
+    const recs = this.progress.getRecommendations(this.scenarios, this.targetLevel, 3);
+
+    const skillBarsHtml = Object.keys(COMM_CRITERIA_META).map(key => {
+      const meta = COMM_CRITERIA_META[key];
+      const avg = stats.skillAverages[key];
+      const pct = avg !== null ? Math.round((avg / 5) * 100) : 0;
+      return `
+        <div class="comm-skill-row">
+          <div class="comm-skill-lbl">
+            <span>${escapeHtml(meta.name)}</span>
+            <strong>${avg !== null ? `${avg} / 5` : 'No data'}</strong>
+          </div>
+          <div class="comm-crit-bar"><div class="comm-crit-fill" style="width: ${pct}%;"></div></div>
+        </div>
+      `;
+    }).join('');
+
+    this.container.innerHTML = `
+      <div class="comm-subpage-header">
+        <button type="button" class="btn btn-secondary btn-sm comm-back-dashboard-btn">← Communication Lab Dashboard</button>
+        <div class="comm-subpage-title">
+          <h2>Component 6: Performance &amp; Progress</h2>
+          <p>Longitudinal view of your communicative effectiveness, skill balance, and improvement over baseline.</p>
+        </div>
+      </div>
+
+      <div class="comm-kpi-grid">
+        <div class="comm-kpi-card">
+          <span class="comm-kpi-lbl">Exercises Completed</span>
+          <strong class="comm-kpi-val">${stats.totalCompleted}</strong>
+          <span class="comm-kpi-sub">${stats.uniqueCompletedCount} unique scenarios</span>
+        </div>
+        <div class="comm-kpi-card">
+          <span class="comm-kpi-lbl">Average Score</span>
+          <strong class="comm-kpi-val">${stats.totalCompleted > 0 ? `${stats.averageScore25}/25` : '—'}</strong>
+          <span class="comm-kpi-sub">Avg duration: ${formatDurationClock(stats.averageDurationSeconds)}</span>
+        </div>
+        <div class="comm-kpi-card">
+          <span class="comm-kpi-lbl">Baseline → Recent Trend</span>
+          <strong class="comm-kpi-val">${comp.hasData && comp.totalAttempts >= 2 ? `${comp.delta25 >= 0 ? '+' : ''}${comp.delta25}` : '—'}</strong>
+          <span class="comm-kpi-sub">${comp.hasData ? `First attempts avg: ${comp.unfamiliarAverage25}/25` : 'Complete 2+ sessions'}</span>
+        </div>
+        <div class="comm-kpi-card">
+          <span class="comm-kpi-lbl">Priority Growth Area</span>
+          <strong class="comm-kpi-val">${stats.recurringWeaknesses[0] ? escapeHtml(COMM_CRITERIA_META[stats.recurringWeaknesses[0].criterion]?.shortName) : '—'}</strong>
+          <span class="comm-kpi-sub">${stats.recurringWeaknesses[0] ? `Avg ${stats.recurringWeaknesses[0].averageScore}/5` : 'Balanced profile'}</span>
+        </div>
+      </div>
+
+      <div class="comm-report-section comm-two-col">
+        <div class="comm-feedback-box">
+          <h4>Individual Skill Performance</h4>
+          ${skillBarsHtml}
+        </div>
+        <div class="comm-feedback-box">
+          <h4>Personalized Exercise Recommendations</h4>
+          ${recs.exercises.map(sc => `
+            <div class="comm-rec-item">
+              <div>
+                <strong>${escapeHtml(sc.title)}</strong>
+                <div class="comm-muted">${escapeHtml(sc.level)} · ${escapeHtml(sc.category)}</div>
+              </div>
+              <button type="button" class="btn btn-primary btn-xs comm-launch-rec-btn" data-scenario-id="${escapeHtml(sc.id)}">Start</button>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+
+      <div class="comm-report-section">
+        <div class="comm-history-header">
+          <h4>Recent Exercise History</h4>
+          ${history.length > 0 ? `<button type="button" class="btn btn-secondary btn-xs comm-clear-history-btn">Clear History</button>` : ''}
+        </div>
+        ${history.length === 0 ? `
+          <div class="comm-empty-state">No Communication Lab exercises recorded yet. Complete an exercise to track progress.</div>
+        ` : `
+          <div class="comm-history-list">
+            ${history.map(item => {
+              const scComp = this.progress.getScenarioComparison(item.scenarioId);
+              const repeatBadge = scComp && scComp.attempts > 1
+                ? `<span class="comm-repeat-delta">Initial ${scComp.initialScore25} → Latest ${scComp.latestScore25}</span>`
+                : '';
+              return `
+                <div class="comm-history-row">
+                  <div>
+                    <strong>${escapeHtml(item.title)}</strong>
+                    <div class="comm-muted">${escapeHtml(item.level)} · ${escapeHtml(item.category)} · ${escapeHtml(item.mode)} · ${new Date(item.timestamp).toLocaleDateString()}</div>
+                  </div>
+                  <div class="comm-history-right">
+                    ${repeatBadge}
+                    <span class="comm-band-pill">${item.scaledScore25}/25 (${escapeHtml(item.bandLabel)})</span>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `}
+      </div>
+    `;
+
+    this.container.querySelector('.comm-back-dashboard-btn')?.addEventListener('click', () => {
+      this.view = 'dashboard';
+      this.render();
+    });
+    this.container.querySelectorAll('.comm-launch-rec-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const sc = this.getScenarioById(btn.getAttribute('data-scenario-id'));
+        if (sc) this.startScenario(sc);
+      });
+    });
+    this.container.querySelector('.comm-clear-history-btn')?.addEventListener('click', () => {
+      if (confirm('Clear all saved Communication Lab progress history?')) {
+        this.progress.clearAll();
+        this.renderProgress();
+      }
+    });
+  }
+}
+
+
+
+  // ==========================================
+  // 6. MAIN APP LOGIC
   // ==========================================
 /**
  * FluentEdge: C1–C2 English Training - Main Application Controller
@@ -18157,9 +24462,11 @@ class FluentEdgeApp {
 
     this.activeVocabulary = [];
     this.speechEngine = new SpeechEngine();
+    this.communicationLab = null;
     this.lastEvaluationResult = null;
     this.meetsC1Threshold = false;
     this.currentStage = 1;
+    this.lastEssayStage = 1;
 
     // Individual Word Practice (Repeat-After-Me Drill) state
     this.practiceQueue = [];
@@ -18179,6 +24486,14 @@ class FluentEdgeApp {
     this.bindHotkeys();
     this.setupSpeechEngineCallbacks();
     this.initVoiceSelection();
+    if (this.dom.communicationLabPanel) {
+      this.communicationLab = new CommunicationLabController({
+        container: this.dom.communicationLabPanel,
+        speechEngine: this.speechEngine,
+        targetLevel: this.targetLevel,
+        onExitLab: () => this.setStage(this.lastEssayStage || 1)
+      });
+    }
     this.setTargetLevel(this.targetLevel, true);
     this.setTopicDifficulty(this.topicDifficulty, false);
     this.loadTopic(this.currentTopic);
@@ -18195,6 +24510,7 @@ class FluentEdgeApp {
       historyList: null,
       modeC1Btn: document.getElementById('modeC1Btn'),
       modeC2Btn: document.getElementById('modeC2Btn'),
+      commLabHeaderBtn: document.getElementById('commLabHeaderBtn'),
 
       // Voice & Accent Header Controls
       headerVoiceBar: document.getElementById('headerVoiceBar'),
@@ -18202,6 +24518,7 @@ class FluentEdgeApp {
       voiceGenderBtns: document.querySelectorAll('.voice-gender-btn'),
 
       // Stepper
+      phaseStepper: document.querySelector('.phase-stepper'),
       stepIndicator1: document.getElementById('stepIndicator1'),
       stepIndicator2: document.getElementById('stepIndicator2'),
       stepIndicator3: document.getElementById('stepIndicator3'),
@@ -18215,6 +24532,7 @@ class FluentEdgeApp {
       stage1Panel: document.getElementById('stage1Panel'),
       stage2Panel: document.getElementById('stage2Panel'),
       speakingStudio: document.getElementById('speakingStudio'),
+      communicationLabPanel: document.getElementById('communicationLabPanel'),
       chromeOriginNotice: document.getElementById('chromeOriginNotice'),
       proceedToStage2Btn: document.getElementById('proceedToStage2Btn'),
       backToStage1Btn: document.getElementById('backToStage1Btn'),
@@ -18520,6 +24838,15 @@ class FluentEdgeApp {
         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); this.setStage(3); }
       });
     }
+    if (this.dom.commLabHeaderBtn) {
+      this.dom.commLabHeaderBtn.addEventListener('click', () => {
+        if (this.currentStage === 4) {
+          this.setStage(this.lastEssayStage || 1);
+        } else {
+          this.setStage(4);
+        }
+      });
+    }
 
     // Stage transition buttons
     if (this.dom.proceedToStage2Btn) {
@@ -18657,6 +24984,13 @@ class FluentEdgeApp {
       if (e.altKey && e.key === '3' && !modalOpen) {
         e.preventDefault();
         this.setStage(3);
+        return;
+      }
+
+      // Alt+4  →  Stage 4 (Communication Lab)
+      if (e.altKey && e.key === '4' && !modalOpen) {
+        e.preventDefault();
+        this.setStage(4);
         return;
       }
 
@@ -18897,6 +25231,10 @@ class FluentEdgeApp {
 
     this.updateEducationalRequirementsCard();
 
+    if (this.communicationLab) {
+      this.communicationLab.setTargetLevel(level);
+    }
+
     if (this.dom.essayInput) {
       this.refreshRandomVocabulary(true);
       this.handleEditorInput();
@@ -18968,7 +25306,31 @@ class FluentEdgeApp {
       }
     }
 
+    if (this.currentStage === 3 && stageNum !== 3) {
+      this.speechEngine.stopListening();
+      this.speechEngine.stopSpeakingModel();
+    }
+    if (this.currentStage === 4 && stageNum !== 4 && this.communicationLab) {
+      this.communicationLab.cleanupActiveMedia();
+    }
+
     this.currentStage = stageNum;
+    if (stageNum >= 1 && stageNum <= 3) {
+      this.lastEssayStage = stageNum;
+    }
+
+    document.body.classList.toggle('stage-4-active', stageNum === 4);
+    if (this.dom.phaseStepper) {
+      this.dom.phaseStepper.style.display = stageNum === 4 ? 'none' : '';
+    }
+    if (this.dom.commLabHeaderBtn) {
+      const isComm = stageNum === 4;
+      this.dom.commLabHeaderBtn.classList.toggle('active', isComm);
+      this.dom.commLabHeaderBtn.setAttribute('aria-pressed', isComm ? 'true' : 'false');
+      this.dom.commLabHeaderBtn.title = isComm
+        ? 'Return to Essay & Speaking Studio'
+        : 'Open Communication Lab — Interactive Real-World Training (Alt+4)';
+    }
 
     // Toggle Stage views
     if (this.dom.stage1Panel) {
@@ -18983,15 +25345,19 @@ class FluentEdgeApp {
       this.dom.speakingStudio.style.display = stageNum === 3 ? 'block' : 'none';
       this.dom.speakingStudio.classList.toggle('active-stage', stageNum === 3);
     }
+    if (this.dom.communicationLabPanel) {
+      this.dom.communicationLabPanel.style.display = stageNum === 4 ? 'block' : 'none';
+      this.dom.communicationLabPanel.classList.toggle('active-stage', stageNum === 4);
+    }
 
     // Update Stepper indicators
     if (this.dom.stepIndicator1) {
       this.dom.stepIndicator1.classList.toggle('active', stageNum === 1);
-      this.dom.stepIndicator1.classList.toggle('completed', stageNum > 1);
+      this.dom.stepIndicator1.classList.toggle('completed', stageNum > 1 && stageNum <= 3);
     }
     if (this.dom.stepIndicator2) {
       this.dom.stepIndicator2.classList.toggle('active', stageNum === 2);
-      this.dom.stepIndicator2.classList.toggle('completed', stageNum > 2);
+      this.dom.stepIndicator2.classList.toggle('completed', stageNum > 2 && stageNum <= 3);
     }
     if (this.dom.stepIndicator3) {
       this.dom.stepIndicator3.classList.toggle('active', stageNum === 3);
@@ -19018,6 +25384,8 @@ class FluentEdgeApp {
         this.speechEngine.setTargetText(text);
         this.renderTeleprompterTokens(this.speechEngine.targetTokens);
       }
+    } else if (stageNum === 4 && this.communicationLab) {
+      this.communicationLab.render();
     }
 
     window.scrollTo(0, 0);

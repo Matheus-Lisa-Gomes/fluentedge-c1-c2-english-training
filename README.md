@@ -19,9 +19,9 @@ The Common European Framework of Reference for Languages (CEFR) proficiency band
 
 ---
 
-## Core Philosophy: The 3-Stage Mastery Pipeline
+## Core Philosophy: The 4-Stage Mastery Pipeline
 
-FluentEdge enforces a structured, step-by-step pedagogical progression. Learners cannot simply jump ahead into spoken delivery without first internalizing academic vocabulary and producing a cohesive, syntactically rich essay that passes automated rubric gates:
+FluentEdge guides learners across a structured four-stage progression—connecting academic vocabulary acquisition, structured discursive writing, spoken articulation, and spontaneous real-world communication:
 
 ```
 ┌─────────────────────────────────┐
@@ -31,7 +31,7 @@ FluentEdge enforces a structured, step-by-step pedagogical progression. Learners
                  │ (Candidate reviews lexis & proceeds)
                  ▼
 ┌─────────────────────────────────┐
-│ Stage 2: Composition & Discourse │  Hierarchical Tree Topics (36 Root Subjects × 26 Sub-Themes × Tiers)
+│ Stage 2: Composition & Discourse│  Hierarchical Tree Topics (36 Root Subjects × 26 Sub-Themes × Tiers)
 │                                 │  Obligatory Focus & Topic Adherence Gatekeeper
 │                                 │  100% Compulsory Lexis Guard (10/10 fulfillment required)
 │                                 │  Strict Word Count (±5 leniency) & Paragraph Architecture Gates
@@ -45,6 +45,14 @@ FluentEdge enforces a structured, step-by-step pedagogical progression. Learners
 │                                 │  Live Web Speech Recognition (phonetic & token-by-token feedback)
 │                                 │  HTML5 Audio Spectrum Visualizer & British RP Model Audio
 │                                 │  Speaking Performance Report (Accuracy %, Cadence WPM, CEFR Band)
+└────────────────┬────────────────┘
+                 │ (Direct access anytime via Alt+4 or Stage 4 stepper)
+                 ▼
+┌─────────────────────────────────┐
+│ Stage 4: Communication Lab      │  85 Realistic Scenarios across 5 Core Domains + Progress Analytics
+│                                 │  Practice & Challenge Modes (Hidden Follow-ups, Advisory Timers)
+│                                 │  Dual Input: Free Speech Dictation + Seamless Text Fallback
+│                                 │  Two-Layer Assessment: Linguistic Analysis + 0–25 Communicative Rubric
 └─────────────────────────────────┘
 ```
 
@@ -171,6 +179,24 @@ Once an essay achieves a passing score (**Band 4 / C1** or **Band 5 / C2**), Sta
 
 ---
 
+### 4. Stage 4: Communication Lab
+
+A dedicated real-world communication environment focused on **communicating to accomplish the task** rather than isolated grammar drills:
+
+* **Six Interconnected Components (85 Total Scenarios across C1 & C2)**:
+  1. **Structured Discussions** (*20 scenarios*): Formulate initial positions, rebut counterarguments, handle follow-up probes, and synthesize nuanced conclusions.
+  2. **Professional Communication** (*15 scenarios*): Workplace deadlines, cross-functional negotiations, conflict resolution, executive interviews, and constructive feedback.
+  3. **Explaining Complex Ideas** (*15 scenarios*): Translate technical, scientific, economic, or philosophical topics dynamically across **General Public**, **University Students**, and **Subject Specialists** audiences (monologue mode with N/A Interaction scaled proportionally).
+  4. **Spontaneous Communication** (*20 scenarios*): Unexpected objections, sudden topic pivots, incomplete information, and ambiguity with hidden follow-up turns.
+  5. **Persuasion & Rhetoric** (*15 scenarios*): Strategic deployment of Concession, Qualification, Reframing, Diplomatic Disagreement, Synthesis, and Evidence-Based Persuasion.
+  6. **Performance & Progress**: Skill averages across all 5 criteria, recurring weaknesses, baseline-vs-recent comparison separating unique unfamiliar scenarios from repeats, and personalized next-exercise recommendations.
+* **Two-Layer Communication Assessment Engine**:
+  * **Layer A (Linguistic Analysis)**: Reuses existing vocabulary, syntax, and speech cadence metrics cleanly while keeping them separate from communicative effectiveness.
+  * **Layer B (Communicative Performance, 0–25 internal bands)**: Scores Clarity & Precision, Coherence & Logical Progression, Argumentation & Critical Reasoning, Audience & Register Adaptation, and Interaction & Responsiveness (marked `N/A` on monologues and scaled proportionally), paired with verbatim evidence quotes from the learner's submission.
+* **Documentation Specs**: See `COMMUNICATION_LAB_SPEC.md`, `COMMUNICATION_LAB_ARCHITECTURE.md`, and `COMMUNICATION_LAB_ROADMAP.md`.
+
+---
+
 ## CEFR Standards Comparison
 
 | Criteria | C1 Advanced Standard | C2 Proficiency Dedicated Mode |
@@ -194,6 +220,7 @@ Once an essay achieves a passing score (**Band 4 / C1** or **Band 5 / C2**), Sta
 | `Alt + 1` | **Stage 1** | Switch directly to Vocabulary & Phonaesthetics Studio |
 | `Alt + 2` | **Stage 2** | Switch to Composition Studio |
 | `Alt + 3` | **Stage 3** | Switch to Speaking Studio (unlocked upon passing assessment) |
+| `Alt + 4` | **Stage 4** | Switch directly to Communication Lab |
 | `Alt + M` | **Toggle Mode** | Switch between C1 Advanced and C2 Proficiency modes |
 | `Alt + D` | **Topic Difficulty** | Cycle topic difficulty tier: Easy → Medium → Hard → All |
 | `Alt + T` | **Draw New Topic** | Procedurally re-roll General Academic Root Subject and Sub-Themes |
@@ -213,7 +240,7 @@ Once an essay achieves a passing score (**Band 4 / C1** or **Band 5 / C2**), Sta
 * **Modern Vanilla Stack**:
   * **HTML5**: Semantic, accessible markup.
   * **CSS3**: Custom Prestige Dark Glassmorphism design system using HSL color tokens, backdrop filters, and CSS variables.
-  * **JavaScript (ES6+)**: Modular architecture (`js/app.js`, `js/data/topics.js`, `js/data/vocabulary.js`, `js/modules/evaluator.js`, `js/modules/speech.js`).
+  * **JavaScript (ES6+)**: Modular architecture (`js/app.js`, `js/data/topics.js`, `js/data/vocabulary.js`, `js/data/communication/*.js`, `js/modules/evaluator.js`, `js/modules/speech.js`, `js/modules/communication-evaluator.js`, `js/modules/communication-session.js`, `js/modules/communication-progress.js`, `js/modules/communication.js`).
 * **Web Standards APIs**:
   * `Web Speech API` (`SpeechRecognition` / `webkitSpeechRecognition`) for live voice recognition.
   * `Web Speech API` (`SpeechSynthesis`) for British English model pronunciation.
@@ -251,6 +278,14 @@ node test_evaluator.mjs
 
 # Run syntax radar grammar pattern tests:
 node test_syntax.mjs
+
+# Run Communication Lab evaluator, session/data (85 scenarios), and progress tests:
+node test_communication_evaluator.mjs
+node test_communication.mjs
+node test_communication_progress.mjs
+
+# Run tree topic engine tests:
+node js/tests/topic-engine.test.js
 ```
 
 ### Build Distribution

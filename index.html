@@ -19,6 +19,7 @@
 
   <!-- App Stylesheet -->
   <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/communication.css">
 </head>
 
 <body class="stage-1-active">
@@ -35,6 +36,23 @@
         </div>
       </div>
       <div class="header-controls">
+        <button type="button" class="comm-header-launch-btn" id="commLabHeaderBtn"
+          aria-pressed="false" title="Open Communication Lab — Interactive Real-World Training (Alt+4)">
+          <span class="comm-launch-icon" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M17 8h2a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-2v4l-4-4H9a2 2 0 0 1-2-2v-1"></path>
+              <path d="M14 3H5a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2v4l4-4h3a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2z"></path>
+            </svg>
+          </span>
+          <span class="comm-launch-text">
+            <span class="comm-launch-title-row">
+              <strong>Communication Lab</strong>
+              <span class="comm-new-badge">NEW</span>
+            </span>
+            <small>Interactive &amp; Spontaneous</small>
+          </span>
+        </button>
+
         <div class="cefr-mode-toggle" id="cefrModeToggle" role="radiogroup"
           aria-label="Target Standard (2 Options: C1 / C2)">
           <span class="cefr-toggle-label">Target Standard Options [C1 ⇄ C2]:</span>
@@ -1065,6 +1083,13 @@
       <div id="speakingReportPanel" class="speaking-results-panel" style="display: none;">
         <!-- Dynamically rendered -->
       </div>
+    </section>
+
+    <!-- ==========================================
+         STAGE 4: COMMUNICATION LAB
+         ========================================== -->
+    <section class="stage-section stage-4-view glass-panel" id="communicationLabPanel" aria-labelledby="commLabHeading" style="display: none;">
+      <!-- Dynamically rendered by CommunicationLabController -->
     </section>
 
     </main>

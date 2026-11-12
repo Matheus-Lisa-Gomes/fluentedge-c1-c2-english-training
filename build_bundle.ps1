@@ -4,6 +4,18 @@ $vocabContent = [System.IO.File]::ReadAllText("$PSScriptRoot/js/data/vocabulary.
 $topicsContent = [System.IO.File]::ReadAllText("$PSScriptRoot/js/data/topics.js", [System.Text.Encoding]::UTF8)
 $evaluatorContent = [System.IO.File]::ReadAllText("$PSScriptRoot/js/modules/evaluator.js", [System.Text.Encoding]::UTF8)
 $speechContent = [System.IO.File]::ReadAllText("$PSScriptRoot/js/modules/speech.js", [System.Text.Encoding]::UTF8)
+
+# Stage 4: Communication Lab data & modules
+$commDiscussionsContent = [System.IO.File]::ReadAllText("$PSScriptRoot/js/data/communication/discussions.js", [System.Text.Encoding]::UTF8)
+$commProfessionalContent = [System.IO.File]::ReadAllText("$PSScriptRoot/js/data/communication/professional.js", [System.Text.Encoding]::UTF8)
+$commExplanationsContent = [System.IO.File]::ReadAllText("$PSScriptRoot/js/data/communication/explanations.js", [System.Text.Encoding]::UTF8)
+$commSpontaneousContent = [System.IO.File]::ReadAllText("$PSScriptRoot/js/data/communication/spontaneous.js", [System.Text.Encoding]::UTF8)
+$commPersuasionContent = [System.IO.File]::ReadAllText("$PSScriptRoot/js/data/communication/persuasion.js", [System.Text.Encoding]::UTF8)
+$commEvaluatorContent = [System.IO.File]::ReadAllText("$PSScriptRoot/js/modules/communication-evaluator.js", [System.Text.Encoding]::UTF8)
+$commSessionContent = [System.IO.File]::ReadAllText("$PSScriptRoot/js/modules/communication-session.js", [System.Text.Encoding]::UTF8)
+$commProgressContent = [System.IO.File]::ReadAllText("$PSScriptRoot/js/modules/communication-progress.js", [System.Text.Encoding]::UTF8)
+$commUiContent = [System.IO.File]::ReadAllText("$PSScriptRoot/js/modules/communication.js", [System.Text.Encoding]::UTF8)
+
 $appContent = [System.IO.File]::ReadAllText("$PSScriptRoot/js/app.js", [System.Text.Encoding]::UTF8)
 
 # Phase 1: The Kokoro Web Worker (js/workers/kokoro-worker.js) is kept as a
@@ -31,8 +43,29 @@ $speechClean = $speechContent -replace '(?m)^\s*export\s+class\s+', 'class '
 $speechClean = $speechClean -replace '(?m)^\s*export\s+function\s+', 'function '
 $speechClean = $speechClean -replace '(?m)^\s*export\s*\{[^}]+\};\s*\r?\n', ''
 
+function Strip-ModuleSyntax($content) {
+  $clean = $content -replace '(?m)^\s*import\s+[^;]+;\s*\r?\n', ''
+  $clean = $clean -replace '(?m)^\s*export\s+const\s+', 'const '
+  $clean = $clean -replace '(?m)^\s*export\s+let\s+', 'let '
+  $clean = $clean -replace '(?m)^\s*export\s+function\s+', 'function '
+  $clean = $clean -replace '(?m)^\s*export\s+class\s+', 'class '
+  $clean = $clean -replace '(?m)^\s*export\s*\{[^}]+\};\s*\r?\n', ''
+  return $clean
+}
+
+# 4b. Communication Lab Modules & Scenarios
+$commDiscussionsClean = Strip-ModuleSyntax $commDiscussionsContent
+$commProfessionalClean = Strip-ModuleSyntax $commProfessionalContent
+$commExplanationsClean = Strip-ModuleSyntax $commExplanationsContent
+$commSpontaneousClean = Strip-ModuleSyntax $commSpontaneousContent
+$commPersuasionClean = Strip-ModuleSyntax $commPersuasionContent
+$commEvaluatorClean = Strip-ModuleSyntax $commEvaluatorContent
+$commSessionClean = Strip-ModuleSyntax $commSessionContent
+$commProgressClean = Strip-ModuleSyntax $commProgressContent
+$commUiClean = Strip-ModuleSyntax $commUiContent
+
 # 5. App
-$appClean = $appContent -replace '(?m)^\s*import\s+[^;]+;\s*\r?\n', ''
+$appClean = Strip-ModuleSyntax $appContent
 $appClean = $appClean -replace '(?s)// Bootstrap Application on DOM ready.*$', ''
 
 $bundle = @"
@@ -65,7 +98,28 @@ $evaluatorClean
 $speechClean
 
   // ==========================================
-  // 5. MAIN APP LOGIC
+  // 5. COMMUNICATION LAB (STAGE 4)
+  // ==========================================
+$commDiscussionsClean
+
+$commProfessionalClean
+
+$commExplanationsClean
+
+$commSpontaneousClean
+
+$commPersuasionClean
+
+$commEvaluatorClean
+
+$commSessionClean
+
+$commProgressClean
+
+$commUiClean
+
+  // ==========================================
+  // 6. MAIN APP LOGIC
   // ==========================================
 $appClean
 

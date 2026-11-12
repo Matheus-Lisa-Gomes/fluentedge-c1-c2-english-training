@@ -106,6 +106,8 @@ body.theme-c2 {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
   padding: 18px 28px;
   background: var(--bg-card);
   backdrop-filter: blur(16px);
@@ -170,7 +172,8 @@ body.theme-c2 .brand-crest {
 .header-controls {
   display: flex;
   align-items: center;
-  gap: 16px;
+  flex-wrap: wrap;
+  gap: 14px;
 }
 
 
