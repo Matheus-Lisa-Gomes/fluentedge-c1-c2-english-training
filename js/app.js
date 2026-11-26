@@ -4,7 +4,7 @@
 
 import { TOPICS, MAIN_SUBJECTS, SUB_THEMES, generateRandomTreeTopic, generateTopicFromTree, getDefaultStartingTopic, checkTopicAdherence, generateRandomTechTreeTopic, TECH_MAIN_SUBJECTS, TECH_SUB_THEMES } from './data/topics.js';
 import { getRandomVocabularySet, getRandomSingleVocabularyWord, VOCABULARY_LEXICON } from './data/vocabulary.js';
-import { analyzeQuickMetrics, evaluateEssay, checkTargetWordUsage, generateAiEssayPrompt } from './modules/evaluator.js';
+import { analyzeQuickMetrics, evaluateEssay, checkTargetWordUsage, generateAiEssayPrompt, SYNTACTIC_PATTERNS } from './modules/evaluator.js';
 import { SpeechEngine } from './modules/speech.js';
 import { CommunicationLabController } from './modules/communication.js';
 
@@ -246,7 +246,24 @@ class FluentEdgeApp {
       wordPracticeFeedbackText: document.getElementById('wordPracticeFeedbackText'),
       wordPracticePrevBtn: document.getElementById('wordPracticePrevBtn'),
       wordPracticeNextBtn: document.getElementById('wordPracticeNextBtn'),
-      wordPracticeMasteredSummary: document.getElementById('wordPracticeMasteredSummary')
+      wordPracticeMasteredSummary: document.getElementById('wordPracticeMasteredSummary'),
+
+      // Syntax Structure Detail Modal
+      syntaxDetailModalBackdrop: document.getElementById('syntaxDetailModalBackdrop'),
+      syntaxDetailCloseBtn: document.getElementById('syntaxDetailCloseBtn'),
+      syntaxDetailLevelBadge: document.getElementById('syntaxDetailLevelBadge'),
+      syntaxDetailStatusBadge: document.getElementById('syntaxDetailStatusBadge'),
+      syntaxDetailTitle: document.getElementById('syntaxDetailTitle'),
+      syntaxDetailFormula: document.getElementById('syntaxDetailFormula'),
+      syntaxDetailMatchedBox: document.getElementById('syntaxDetailMatchedBox'),
+      syntaxDetailMatchedQuote: document.getElementById('syntaxDetailMatchedQuote'),
+      syntaxDetailExplanation: document.getElementById('syntaxDetailExplanation'),
+      syntaxDetailExamples: document.getElementById('syntaxDetailExamples'),
+      syntaxDetailPitfalls: document.getElementById('syntaxDetailPitfalls'),
+      syntaxDetailDetectorTip: document.getElementById('syntaxDetailDetectorTip'),
+      syntaxDetailPrevBtn: document.getElementById('syntaxDetailPrevBtn'),
+      syntaxDetailNextBtn: document.getElementById('syntaxDetailNextBtn'),
+      syntaxDetailDoneBtn: document.getElementById('syntaxDetailDoneBtn')
     };
   }
 
@@ -472,6 +489,36 @@ class FluentEdgeApp {
     if (this.dom.wordPracticeNextBtn) {
       this.dom.wordPracticeNextBtn.addEventListener('click', () => this.nextWordPractice());
     }
+
+    // Syntax Radar card clicks (delegated) & Detail Modal controls
+    if (this.dom.radarBadgesRow) {
+      this.dom.radarBadgesRow.addEventListener('click', (e) => {
+        const box = e.target.closest ? e.target.closest('.radar-struct-box') : null;
+        if (!box) return;
+        const key = box.getAttribute('data-structure');
+        if (key) this.openSyntaxDetailModal(key);
+      });
+    }
+    if (this.dom.syntaxDetailCloseBtn) {
+      this.dom.syntaxDetailCloseBtn.addEventListener('click', () => this.closeSyntaxDetailModal());
+    }
+    if (this.dom.syntaxDetailDoneBtn) {
+      this.dom.syntaxDetailDoneBtn.addEventListener('click', () => this.closeSyntaxDetailModal());
+    }
+    if (this.dom.syntaxDetailModalBackdrop) {
+      this.dom.syntaxDetailModalBackdrop.addEventListener('click', (e) => {
+        if (e.target === this.dom.syntaxDetailModalBackdrop) this.closeSyntaxDetailModal();
+      });
+    }
+    if (this.dom.syntaxDetailPrevBtn) {
+      this.dom.syntaxDetailPrevBtn.addEventListener('click', () => this.stepSyntaxDetailModal(-1));
+    }
+    if (this.dom.syntaxDetailNextBtn) {
+      this.dom.syntaxDetailNextBtn.addEventListener('click', () => this.stepSyntaxDetailModal(1));
+    }
+    if (this.dom.wordPracticeNextBtn) {
+      this.dom.wordPracticeNextBtn.addEventListener('click', () => this.nextWordPractice());
+    }
   }
 
   bindHotkeys() {
@@ -519,12 +566,24 @@ class FluentEdgeApp {
         return;
       }
 
+      const syntaxDetailOpen = this.dom.syntaxDetailModalBackdrop && (
+        this.dom.syntaxDetailModalBackdrop.classList.contains('open') ||
+        this.dom.syntaxDetailModalBackdrop.style.display === 'flex'
+      );
+
+      if (syntaxDetailOpen && e.key === 'Escape') {
+        e.preventDefault();
+        this.closeSyntaxDetailModal();
+        return;
+      }
+
       const modalOpen = (this.dom.evalModalBackdrop.classList.contains('visible') ||
                         this.dom.evalModalBackdrop.style.display === 'flex' ||
                         this.dom.evalModalBackdrop.classList.contains('open')) ||
                         Boolean(reqAlertOpen) ||
                         Boolean(aiPromptOpen) ||
-                        Boolean(wordPracticeOpen);
+                        Boolean(wordPracticeOpen) ||
+                        Boolean(syntaxDetailOpen);
       const inTextField = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName);
 
       // Alt+1  →  Stage 1 (Topic & Lexis Educational Guide)
@@ -1368,9 +1427,10 @@ class FluentEdgeApp {
       const bonusC2Matched = c2Items.filter(item => item.matched);
 
       const renderStructBox = (item, showLevelTag = false) => `
-        <div class="radar-struct-box ${item.matched ? 'matched' : 'pending'}"
+        <button type="button" class="radar-struct-box ${item.matched ? 'matched' : 'pending'}"
              data-structure="${item.id}"
-             title="${item.description}">
+             aria-label="Inspect ${item.name} grammar guide"
+             title="Click for full grammar guide — ${item.description}">
           <div class="radar-box-top">
             <span class="radar-struct-name">${item.name}</span>
             ${item.matched
@@ -1378,7 +1438,7 @@ class FluentEdgeApp {
               : (showLevelTag ? `<span class="radar-struct-lvl lvl-${item.level.toLowerCase()}">${item.level}</span>` : '')}
           </div>
           <div class="radar-box-example">${item.example || item.description}</div>
-        </div>
+        </button>
       `;
 
       if (isC2) {
@@ -3091,6 +3151,95 @@ class FluentEdgeApp {
         this.dom.aiPromptTextarea.select();
       }
     }
+  }
+
+  // ==========================================
+  // SYNTAX STRUCTURE DETAILED GUIDE MODAL
+  // ==========================================
+
+  getVisibleSyntaxKeys() {
+    const keys = Object.keys(SYNTACTIC_PATTERNS);
+    if (this.targetLevel === 'C2') {
+      const c2 = keys.filter(k => SYNTACTIC_PATTERNS[k].level === 'C2');
+      const c1 = keys.filter(k => SYNTACTIC_PATTERNS[k].level === 'C1');
+      return [...c2, ...c1];
+    }
+    return keys;
+  }
+
+  openSyntaxDetailModal(structureKey) {
+    const struct = SYNTACTIC_PATTERNS[structureKey];
+    if (!struct || !this.dom.syntaxDetailModalBackdrop) return;
+
+    this._activeSyntaxKey = structureKey;
+    const text = this.dom.essayInput ? this.dom.essayInput.value : '';
+    const match = text ? text.match(struct.regex) : null;
+    const isMatched = Boolean(match);
+
+    if (this.dom.syntaxDetailLevelBadge) {
+      this.dom.syntaxDetailLevelBadge.textContent = struct.level === 'C2' ? 'C2 MASTERY' : 'C1 CORE';
+      this.dom.syntaxDetailLevelBadge.className = `syntax-detail-lvl-pill ${struct.level === 'C2' ? 'is-c2' : 'is-c1'}`;
+    }
+    if (this.dom.syntaxDetailStatusBadge) {
+      this.dom.syntaxDetailStatusBadge.textContent = isMatched ? '✓ Detected in Your Draft' : 'Not Yet Used';
+      this.dom.syntaxDetailStatusBadge.className = `syntax-detail-status-pill ${isMatched ? 'is-matched' : 'is-pending'}`;
+    }
+    if (this.dom.syntaxDetailTitle) {
+      this.dom.syntaxDetailTitle.textContent = struct.name;
+    }
+    if (this.dom.syntaxDetailFormula) {
+      this.dom.syntaxDetailFormula.textContent = struct.formula || struct.example || struct.description;
+    }
+    if (this.dom.syntaxDetailMatchedBox && this.dom.syntaxDetailMatchedQuote) {
+      if (isMatched && match[0]) {
+        this.dom.syntaxDetailMatchedQuote.textContent = `“${match[0].trim()}”`;
+        this.dom.syntaxDetailMatchedBox.style.display = 'block';
+      } else {
+        this.dom.syntaxDetailMatchedBox.style.display = 'none';
+      }
+    }
+    if (this.dom.syntaxDetailExplanation) {
+      this.dom.syntaxDetailExplanation.textContent = struct.explanation || struct.description;
+    }
+    if (this.dom.syntaxDetailExamples) {
+      const list = Array.isArray(struct.examples) && struct.examples.length > 0
+        ? struct.examples
+        : [struct.example || struct.description];
+      this.dom.syntaxDetailExamples.innerHTML = list.map(ex => `<li>${ex}</li>`).join('');
+    }
+    if (this.dom.syntaxDetailPitfalls) {
+      this.dom.syntaxDetailPitfalls.textContent = struct.commonPitfalls || 'Ensure natural academic collocation and strict clause punctuation.';
+    }
+    if (this.dom.syntaxDetailDetectorTip) {
+      this.dom.syntaxDetailDetectorTip.textContent = struct.detectorTriggers || struct.description;
+    }
+
+    this.dom.syntaxDetailModalBackdrop.style.display = 'flex';
+    void this.dom.syntaxDetailModalBackdrop.offsetWidth;
+    this.dom.syntaxDetailModalBackdrop.classList.add('open');
+
+    if (this.dom.syntaxDetailCloseBtn) {
+      this.dom.syntaxDetailCloseBtn.focus();
+    }
+  }
+
+  stepSyntaxDetailModal(delta) {
+    const ordered = this.getVisibleSyntaxKeys();
+    if (ordered.length === 0) return;
+    const idx = ordered.indexOf(this._activeSyntaxKey);
+    const nextIdx = idx === -1 ? 0 : (idx + delta + ordered.length) % ordered.length;
+    this.openSyntaxDetailModal(ordered[nextIdx]);
+  }
+
+  closeSyntaxDetailModal() {
+    if (!this.dom.syntaxDetailModalBackdrop) return;
+    this.dom.syntaxDetailModalBackdrop.classList.remove('open');
+    setTimeout(() => {
+      this.dom.syntaxDetailModalBackdrop.style.display = 'none';
+      if (this.dom.essayInput) {
+        this.dom.essayInput.focus();
+      }
+    }, 220);
   }
 }
 

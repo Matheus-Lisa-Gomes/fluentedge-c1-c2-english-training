@@ -633,6 +633,17 @@
           </div>
         </div>
 
+        <!-- Real-time C1/C2 Syntax & Register Radar (Full-Width Horizontal Box) -->
+        <div class="live-radar-box">
+          <div class="radar-header">
+            <span>C1/C2 Grammar &amp; Syntax Radar <small class="radar-header-hint">(Click any structure for detailed guide)</small></span>
+            <span id="radarCountDisplay" class="radar-count-badge zero">0/4 Structures Required (C1)</span>
+          </div>
+          <div class="radar-badges-row" id="radarBadgesRow">
+            <span class="radar-badge-empty">Loading required C1/C2 grammatical structures…</span>
+          </div>
+        </div>
+
         <!-- Stage 2 Side-by-Side Workspace Layout -->
         <div class="stage2-workspace-layout">
           <!-- Left Side: Vocabulary Section -->
@@ -916,17 +927,6 @@
               </div>
               <div id="lengthGuidanceBadge" class="radar-badge">
                 Awaiting input
-              </div>
-            </div>
-
-            <!-- Real-time C1/C2 Syntax & Register Radar -->
-            <div class="live-radar-box">
-              <div class="radar-header">
-                <span>C1/C2 Grammar &amp; Syntax Radar</span>
-                <span id="radarCountDisplay" class="radar-count-badge zero">0/4 Structures Required (C1)</span>
-              </div>
-              <div class="radar-badges-row" id="radarBadgesRow">
-                <span class="radar-badge-empty">Loading required C1/C2 grammatical structures…</span>
               </div>
             </div>
 
@@ -1447,6 +1447,67 @@
         <button type="button" id="wordPracticeNextBtn" class="btn btn-primary word-practice-nav-btn">
           <span>Next Word →</span>
         </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Syntax Structure Detailed Guide Modal -->
+  <div class="syntax-detail-backdrop" id="syntaxDetailModalBackdrop" role="dialog" aria-modal="true" aria-labelledby="syntaxDetailTitle" style="display: none;">
+    <div class="syntax-detail-card" id="syntaxDetailModalCard">
+      <button type="button" id="syntaxDetailCloseBtn" class="btn btn-secondary btn-icon-only syntax-detail-close" aria-label="Close structure guide">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+        </svg>
+      </button>
+
+      <div class="syntax-detail-header">
+        <div class="syntax-detail-badges">
+          <span class="syntax-detail-lvl-pill" id="syntaxDetailLevelBadge">C1 CORE</span>
+          <span class="syntax-detail-status-pill" id="syntaxDetailStatusBadge">Not Yet Used</span>
+        </div>
+        <h3 class="syntax-detail-title" id="syntaxDetailTitle">Structure Title</h3>
+        <div class="syntax-detail-formula-box">
+          <span class="syntax-detail-lbl">Structural Formula</span>
+          <code class="syntax-detail-formula" id="syntaxDetailFormula">[Formula]</code>
+        </div>
+      </div>
+
+      <div class="syntax-detail-body">
+        <div class="syntax-detail-matched-box" id="syntaxDetailMatchedBox" style="display: none;">
+          <span class="syntax-detail-lbl">✓ Detected in Your Current Draft</span>
+          <blockquote class="syntax-detail-matched-quote" id="syntaxDetailMatchedQuote"></blockquote>
+        </div>
+
+        <div class="syntax-detail-section">
+          <span class="syntax-detail-lbl">How &amp; Why to Use It</span>
+          <p class="syntax-detail-text" id="syntaxDetailExplanation"></p>
+        </div>
+
+        <div class="syntax-detail-section">
+          <span class="syntax-detail-lbl">Academic Model Examples</span>
+          <ul class="syntax-detail-examples" id="syntaxDetailExamples"></ul>
+        </div>
+
+        <div class="syntax-detail-grid-2">
+          <div class="syntax-detail-callout is-pitfall">
+            <span class="syntax-detail-lbl">Common Pitfalls</span>
+            <p class="syntax-detail-small" id="syntaxDetailPitfalls"></p>
+          </div>
+          <div class="syntax-detail-callout is-detector">
+            <span class="syntax-detail-lbl">Radar Detection Triggers</span>
+            <p class="syntax-detail-small" id="syntaxDetailDetectorTip"></p>
+          </div>
+        </div>
+      </div>
+
+      <div class="syntax-detail-footer">
+        <button type="button" id="syntaxDetailPrevBtn" class="btn btn-secondary btn-sm">← Previous</button>
+        <button type="button" id="syntaxDetailDoneBtn" class="btn btn-primary btn-sm">
+          <span>Back to Writing</span>
+          <kbd class="hotkey-badge">Esc</kbd>
+        </button>
+        <button type="button" id="syntaxDetailNextBtn" class="btn btn-secondary btn-sm">Next →</button>
       </div>
     </div>
   </div>
