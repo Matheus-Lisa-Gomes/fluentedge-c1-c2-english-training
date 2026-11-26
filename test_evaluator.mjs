@@ -1,5 +1,5 @@
 // Automated verification for FluentEdge Assessment Evaluator
-import { TOPICS, MAIN_SUBJECTS, SUB_THEMES, generateRandomTreeTopic, generateTopicFromTree, getDefaultStartingTopic, checkTopicAdherence, generateRandomTechTreeTopic, TECH_MAIN_SUBJECTS, TECH_SUB_THEMES, TECH_TENSIONS } from './js/data/topics.js';
+import { TOPICS, MAIN_SUBJECTS, generateRandomTreeTopic, generateTopicFromTree, getDefaultStartingTopic, checkTopicAdherence, generateRandomTechTreeTopic, TECH_MAIN_SUBJECTS, TECH_TENSIONS } from './js/data/topics.js';
 import { evaluateEssay, analyzeQuickMetrics, generateAiEssayPrompt } from './js/modules/evaluator.js';
 
 const topicAI = TOPICS[0]; // AI topic (C1/C2)
@@ -152,19 +152,19 @@ console.log("Prompt includes syntax radar requirements:", promptHasSyntaxRules);
 console.log("Prompt specifies clean raw output:", promptHasOutputRule);
 console.log("Prompt specifies Obligatory Topic Adherence gate:", promptHasAdherenceGate);
 
-console.log("\n=== TEST 8: Tree Topic Architecture (Root Subject + Single Sub-Theme) ===");
+console.log("\n=== TEST 8: Dynamic Topic Architecture (Root Subject + Tension) ===");
 const randomTreeTopic = generateRandomTreeTopic('C1');
 console.log("Random Tree Topic ID:", randomTreeTopic.id);
 console.log("Random Tree Topic Title:", randomTreeTopic.title);
 console.log("Root Subject:", randomTreeTopic.mainSubject.name);
-console.log("Sub-Theme:", randomTreeTopic.subTheme1.name);
+console.log("Tension:", randomTreeTopic.tension.name);
 console.log("Directive:", randomTreeTopic.directive);
 
 const treeSubjectsValid = MAIN_SUBJECTS.length >= 15;
-const treeSubThemesValid = SUB_THEMES.length >= 15;
 const topicHasTreeProps = Boolean(
   randomTreeTopic.mainSubject &&
-  randomTreeTopic.subTheme1 &&
+  !randomTreeTopic.subTheme &&
+  !randomTreeTopic.subTheme1 &&
   !randomTreeTopic.subTheme2 &&
   randomTreeTopic.directive &&
   randomTreeTopic.title &&
@@ -176,12 +176,11 @@ const treePromptIncludesSubject = treePrompt.includes(randomTreeTopic.mainSubjec
 const treePromptIncludesDirective = treePrompt.includes(randomTreeTopic.directive);
 
 console.log("Main Subjects Pool Count >= 15:", treeSubjectsValid, `(${MAIN_SUBJECTS.length})`);
-console.log("Sub-Themes Pool Count >= 15:", treeSubThemesValid, `(${SUB_THEMES.length})`);
-console.log("Random Tree Topic Has 1 Sub-Theme & Concise Title:", topicHasTreeProps);
+console.log("Random Topic Has No Sub-Themes & Concise Title:", topicHasTreeProps);
 console.log("AI Prompt embeds Root Subject:", treePromptIncludesSubject);
 console.log("AI Prompt embeds Directive:", treePromptIncludesDirective);
 
-const treeTopicTestPassed = treeSubjectsValid && treeSubThemesValid && topicHasTreeProps && treePromptIncludesSubject && treePromptIncludesDirective;
+const treeTopicTestPassed = treeSubjectsValid && topicHasTreeProps && treePromptIncludesSubject && treePromptIncludesDirective;
 
 const aiPromptTestPassed = promptC1HasTitle && promptC1HasC1Standard && promptC2HasC2Standard && promptHasAllWords && promptHasSyntaxRules && promptHasOutputRule && promptHasAdherenceGate;
 
@@ -191,21 +190,19 @@ const lexisGuardPassed = isPartialBlocked &&
                          isCompleteFulfilled &&
                          missingWordsComplete.length === 0;
 
-console.log("\n=== TEST 9: Obligatory Topic Adherence Guard (Root Subject + Sub-Theme) ===");
+console.log("\n=== TEST 9: Obligatory Topic Adherence Guard (Root Subject Only) ===");
 const adherenceC1Pass = checkTopicAdherence(c1ModelEssay, topicAI);
 const adherenceOffTopic = checkTopicAdherence("Culinary traditions require fresh herbs and delicate seasoning.", topicAI);
 const adherenceC2Pass = checkTopicAdherence(c2ModelEssay, topicC2);
 
 console.log("C1 Essay on AI Topic Passes:", adherenceC1Pass.passes, "(Expected: true)");
 console.log("C1 Subject Terms Found:", adherenceC1Pass.subjectFound.length, "(Expected: >= 2)");
-console.log("C1 Sub-Theme Terms Found:", adherenceC1Pass.theme1Found.length, "(Expected: >= 1)");
 console.log("Off-Topic Essay Passes:", adherenceOffTopic.passes, "(Expected: false)");
 console.log("Off-Topic Feedback:", adherenceOffTopic.feedback);
 console.log("C2 Essay on Epistemic Topic Passes:", adherenceC2Pass.passes, "(Expected: true)");
 
 const topicAdherenceTestPassed = adherenceC1Pass.passes &&
                                  adherenceC1Pass.subjectOk &&
-                                 adherenceC1Pass.theme1Ok &&
                                  !adherenceOffTopic.passes &&
                                  adherenceC2Pass.passes;
 
@@ -279,23 +276,23 @@ const startTopic = getDefaultStartingTopic('C1');
 console.log("Default Starting Topic ID:", startTopic.id);
 console.log("Default Starting Topic Title:", startTopic.title);
 console.log("Default Root Subject:", startTopic.mainSubject.name, "| Complexity:", startTopic.complexity, "(Expected: 1 / Easy)");
-console.log("Default Sub-theme:", startTopic.subTheme1.name);
 
 const startTopicValid = startTopic.complexity === 1 &&
                         startTopic.mainSubject.id === 'social-media-daily' &&
-                        startTopic.subTheme1.id === 'personal-growth' &&
+                        !startTopic.subTheme &&
+                        !startTopic.subTheme1 &&
                         !startTopic.subTheme2;
 
 console.log("Default Starting Topic Valid & Easy:", startTopicValid);
 
 console.log("\n=== TEST 13: Professional Tech Workplace Topic Generator & Topic Adherence ===");
 const techSubjectsValid = TECH_MAIN_SUBJECTS.length >= 15;
-const techSubThemesValid = TECH_SUB_THEMES.length >= 10;
 const randomTechTopic = generateRandomTechTreeTopic('C1', null, Math.random);
 const techTopicHasProps = Boolean(
   randomTechTopic.isTechTopic === true &&
   randomTechTopic.mainSubject &&
-  randomTechTopic.subTheme1 &&
+  !randomTechTopic.subTheme &&
+  !randomTechTopic.subTheme1 &&
   !randomTechTopic.subTheme2 &&
   randomTechTopic.directive &&
   randomTechTopic.title &&
@@ -310,14 +307,12 @@ const techDiffTierValid = easyTechTopic.complexity === 1 && medTechTopic.complex
 // Test tech topic adherence on a mock technical proposal
 const sampleTechTopic = generateRandomTechTreeTopic('C1', null, () => 0.05);
 const kwsSub = sampleTechTopic.mainSubject.keywords;
-const kwsT1 = sampleTechTopic.subTheme1.keywords;
-const mockTechEssay = `The strategic adoption of ${kwsSub[0]} across our organization optimizes modern ${kwsSub[1]}. By actively incorporating ${kwsT1[0]}, our engineering squads strengthen system delivery.`;
+const mockTechEssay = `The strategic adoption of ${kwsSub[0]} across our organization optimizes modern ${kwsSub[1]}. Our engineering squads strengthen system delivery.`;
 const techAdherencePass = checkTopicAdherence(mockTechEssay, sampleTechTopic);
 const mockOffTopic = `Culinary traditions and gastronomic experiences celebrate the delicate flavor of organic herbs.`;
 const techAdherenceFail = checkTopicAdherence(mockOffTopic, sampleTechTopic);
 
 console.log("Tech Main Subjects Count >= 15:", techSubjectsValid, `(${TECH_MAIN_SUBJECTS.length})`);
-console.log("Tech Sub-Themes Count >= 10:", techSubThemesValid, `(${TECH_SUB_THEMES.length})`);
 console.log("Random Tech Topic Valid & has isTechTopic: true:", techTopicHasProps);
 console.log("Tech Topic Difficulty Tiers Respected:", techDiffTierValid);
 console.log("Tech Essay Adherence Tested:", techAdherencePass.passes ? "PASS" : "FAIL (Partial/Check Keywords)", "| Off-Topic Blocked:", !techAdherenceFail.passes);
@@ -331,7 +326,6 @@ const techPromptEmbedsDirective = techPrompt.includes(sampleTechTopic.directive)
 console.log("Tech AI Prompt Embeds Subject & Directive:", techPromptEmbedsSubject && techPromptEmbedsDirective);
 
 const techTopicTestPassed = techSubjectsValid &&
-                            techSubThemesValid &&
                             techTopicHasProps &&
                             techDiffTierValid &&
                             !techAdherenceFail.passes &&

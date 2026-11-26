@@ -31,7 +31,7 @@ FluentEdge guides learners across a structured four-stage progression—connecti
                  │ (Candidate reviews lexis & proceeds)
                  ▼
 ┌─────────────────────────────────┐
-│ Stage 2: Composition & Discourse│  Hierarchical Tree Topics (36 Root Subjects × 26 Sub-Themes × Tiers)
+│ Stage 2: Composition & Discourse│  Dynamic Topic Engine (36 Academic Subjects × 20 Tech Scenarios × Tiers)
 │                                 │  Obligatory Focus & Topic Adherence Gatekeeper
 │                                 │  100% Compulsory Lexis Guard (10/10 fulfillment required)
 │                                 │  Strict Word Count (±5 leniency) & Paragraph Architecture Gates
@@ -76,25 +76,23 @@ Before drafting an essay, candidates are equipped with an expertly curated 10-wo
 
 ### 2. Stage 2: Composition Studio & Discourse Architecture
 
-#### A. Tree Topic Architecture
-Instead of static, repetitive prompts, FluentEdge utilizes a procedural combinatorial **Tree Architecture**:
+#### A. Dynamic Topic Architecture
+Instead of static, repetitive prompts, FluentEdge utilizes a procedural combinatorial **Topic Engine**:
 * **Root Subject**: 36 comprehensive academic domains covering technology, governance, ethics, philosophy, urbanism, environment, and social dynamics.
-* **Single Sub-Theme**: 26 focused thematic lenses branching from the root subject to form clear, concise essay questions without prompt bloat.
 * **Tension & Scope**: Integrated philosophical tension (e.g., *Individual Freedom vs Collective Welfare*, *Innovation vs Regulation*) and societal scope (e.g., *at the individual level*, *for nation-states*).
 * **Tiered Difficulty Filter (`Alt+D`)**:
   * **Easy (Tier 1)**: Relatable, grounded everyday topics (*Social Media & Daily Life*, *Remote Work*, *Urban Transportation*).
   * **Medium (Tier 2)**: Structural and institutional analyses (*Food Security*, *Tertiary Education*, *Monopolies*).
   * **Hard (Tier 3)**: Complex epistemic and existential inquiries (*Epistemic Authority*, *Neurotechnology*, *Transhumanism*).
   * **All Difficulties**: Unrestricted full-pool generation.
-* **Default Starting Topic**: A carefully selected, accessible Easy-tier topic (*Social Media & Daily Life: Personal Growth*) to provide a clean, inviting entry point.
-* **Instant Topic Re-roll (`Alt+T`)**: Draw new combinations anytime respecting the active difficulty filter.
+* **Default Starting Topic**: A carefully selected, accessible Easy-tier topic (*Social Media & Daily Life*) to provide a clean, inviting entry point.
+* **Instant Topic Re-roll (`Alt+T`)**: Draw new subjects anytime respecting the active difficulty filter.
 * **Professional Tech Topic Engine (`Alt+K`)**: Draw exclusive workplace scenarios and engineering dilemmas tailored to the tech industry (e.g., *Microservices vs Monolith*, *Technical Debt Modernization*, *Zero-Trust Security*, *Enterprise LLM Guardrails*, *Cloud FinOps*, *CI/CD Pipelines*) with authentic engineering prompts (Architectural Decision Records, executive leadership memos, and post-mortem mitigation strategies).
 
 #### B. Obligatory Focus & Topic Adherence Gatekeeper
 Candidates cannot bypass the essay topic or write generic boilerplate text. The natural language evaluator verifies:
 1. Meaningful engagement with the **Root Subject** (minimum 2 key domain terms/concepts).
-2. Meaningful engagement with the **Sub-Theme** (minimum 1 thematic concept).
-If an essay drifts off-topic, the assessment gatekeeper blocks progression and highlights which thematic nodes are missing.
+If an essay drifts off-topic, the assessment gatekeeper blocks progression and highlights which domain focus is missing.
 
 #### C. Obligatory Word Count & Paragraph Gates (with ±5 Leniency)
 To reflect authentic academic examination regulations, essays must strictly comply with word and paragraph thresholds:
@@ -137,7 +135,7 @@ FluentEdge continuously scans the essay for 20 distinctive C1/C2 syntactic patte
 #### F. Precision AI Prompt Generator (`Alt+P`)
 For learners wanting to observe model essays or rapidly test speech integration, a single click generates an exact, heavily-constrained system prompt tailored for LLMs (ChatGPT, Claude, Gemini):
 * Injects the active CEFR standard, exact word boundaries (with ±5 leniency), and paragraph count requirements.
-* Injects the Root Subject, Sub-Themes, and Prompt Directive.
+* Injects the Root Subject and Prompt Directive.
 * Embeds all 10 compulsory vocabulary items with their grammatical parts of speech.
 * Requires the inclusion of designated syntax radar patterns.
 * Enforces strict raw-text output (no conversational commentary, titles, or bullet points).
@@ -228,8 +226,8 @@ A dedicated real-world communication environment focused on **communicating to a
 | `Alt + 4` | **Stage 4** | Switch directly to Communication Lab |
 | `Alt + M` | **Toggle Mode** | Switch between C1 Advanced and C2 Proficiency modes |
 | `Alt + D` | **Topic Difficulty** | Cycle topic difficulty tier: Easy → Medium → Hard → All |
-| `Alt + T` | **Draw New Topic** | Procedurally re-roll General Academic Root Subject and Sub-Themes |
-| `Alt + K` | **Draw Tech Topic** | Procedurally re-roll Professional Tech Workplace Subject and Sub-Themes |
+| `Alt + T` | **Draw New Topic** | Procedurally re-roll General Academic Root Subject & Tension |
+| `Alt + K` | **Draw Tech Topic** | Procedurally re-roll Professional Tech Workplace Subject & Tension |
 | `Alt + W` | **Start Writing** | Proceed from Stage 1 into Stage 2 Composition |
 | `Alt + P` | **AI Prompt Modal** | Open precision prompt generator modal for ChatGPT/Claude/Gemini |
 | `Alt + E` | **Evaluate Essay** | Run full automated CEFR evaluation on written submission |

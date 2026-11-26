@@ -2,7 +2,7 @@
  * FluentEdge: C1–C2 English Training - Main Application Controller
  */
 
-import { TOPICS, MAIN_SUBJECTS, SUB_THEMES, generateRandomTreeTopic, generateTopicFromTree, getDefaultStartingTopic, checkTopicAdherence, generateRandomTechTreeTopic, TECH_MAIN_SUBJECTS, TECH_SUB_THEMES } from './data/topics.js';
+import { TOPICS, MAIN_SUBJECTS, generateRandomTreeTopic, generateTopicFromTree, getDefaultStartingTopic, checkTopicAdherence, generateRandomTechTreeTopic, TECH_MAIN_SUBJECTS } from './data/topics.js';
 import { getRandomVocabularySet, getRandomSingleVocabularyWord, VOCABULARY_LEXICON } from './data/vocabulary.js';
 import { analyzeQuickMetrics, evaluateEssay, checkTargetWordUsage, generateAiEssayPrompt, SYNTACTIC_PATTERNS } from './modules/evaluator.js';
 import { SpeechEngine } from './modules/speech.js';
@@ -133,8 +133,6 @@ class FluentEdgeApp {
       topicTitle: document.getElementById('topicTitle'),
       topicMainSubjectNode: document.getElementById('topicMainSubjectNode'),
       topicMainSubjectText: document.getElementById('topicMainSubjectText'),
-      topicSubTheme1Node: document.getElementById('topicSubTheme1Node'),
-      topicSubTheme1Text: document.getElementById('topicSubTheme1Text'),
       topicDirective: document.getElementById('topicDirective'),
       vocabGrid: document.getElementById('vocabGrid'),
       vocabUsedCounter: document.getElementById('vocabUsedCounter'),
@@ -988,7 +986,7 @@ class FluentEdgeApp {
     if (stageNum === 1) {
       this.updateEducationalRequirementsCard();
     } else if (stageNum === 2) {
-      if (!this.hasDrawnTopic && (!this.currentTopic || this.currentTopic.mainSubject?.id !== 'social-media-daily' || this.currentTopic.subTheme1?.id !== 'personal-growth')) {
+      if (!this.hasDrawnTopic && (!this.currentTopic || this.currentTopic.mainSubject?.id !== 'social-media-daily')) {
         this.currentTopic = getDefaultStartingTopic(this.targetLevel);
         this.loadTopic(this.currentTopic);
       }
@@ -1054,20 +1052,15 @@ class FluentEdgeApp {
         if (this.dom.topicTreeBadgeText) this.dom.topicTreeBadgeText.textContent = 'Tech Workplace Focus';
       } else {
         this.dom.topicTreeBadge.classList.remove('tech-mode');
-        this.dom.topicTreeBadge.title = 'Obligatory academic focus generated from subject-subtheme tree';
+        this.dom.topicTreeBadge.title = 'Obligatory academic focus';
         if (this.dom.topicTreeBadgeText) this.dom.topicTreeBadgeText.textContent = 'Obligatory Focus';
       }
     }
 
-    // Tree nodes: Root Subject & Sub-theme
+    // Root Subject node
     if (this.dom.topicMainSubjectText) {
       this.dom.topicMainSubjectText.textContent = current.mainSubject?.name || 'Academic Core';
       this.dom.topicMainSubjectText.title = `Domain: ${current.category || ''}`;
-    }
-    const activeTheme = current.subTheme1 || current.subTheme;
-    if (this.dom.topicSubTheme1Text) {
-      this.dom.topicSubTheme1Text.textContent = activeTheme?.shortName || activeTheme?.name || 'Theme';
-      this.dom.topicSubTheme1Text.title = activeTheme?.name || '';
     }
     if (this.dom.topicDirective) {
       this.dom.topicDirective.textContent = current.directive || `Write an academic essay examining the implications of this subject for contemporary society.`;
@@ -1471,7 +1464,7 @@ class FluentEdgeApp {
       }
     }
 
-    // Evaluate Topic Adherence against Obligatory Tree (Root Subject + Sub-theme)
+    // Evaluate Topic Adherence against Obligatory Root Subject
     const topicAdherence = checkTopicAdherence(text, this.currentTopic);
     if (this.dom.topicMainSubjectNode) {
       this.dom.topicMainSubjectNode.classList.toggle('fulfilled', topicAdherence.subjectOk);
@@ -1479,14 +1472,6 @@ class FluentEdgeApp {
         this.dom.topicMainSubjectNode.title = `Root Subject Addressed (${topicAdherence.subjectFound.join(', ')})`;
       } else {
         this.dom.topicMainSubjectNode.title = `Root Subject: Need at least ${topicAdherence.subjectNeeded} mentions/concepts (found ${topicAdherence.subjectFound.length})`;
-      }
-    }
-    if (this.dom.topicSubTheme1Node) {
-      this.dom.topicSubTheme1Node.classList.toggle('fulfilled', topicAdherence.theme1Ok);
-      if (topicAdherence.theme1Ok) {
-        this.dom.topicSubTheme1Node.title = `Sub-theme Addressed (${topicAdherence.theme1Found.join(', ')})`;
-      } else {
-        this.dom.topicSubTheme1Node.title = `Sub-theme: Need at least ${topicAdherence.theme1Needed} mention/concept (found ${topicAdherence.theme1Found.length})`;
       }
     }
 
@@ -1864,10 +1849,6 @@ class FluentEdgeApp {
           ? `<span style="color: #34d399; font-weight: 600;">✓ Met (${topicAdherence.subjectFound.length} terms)</span>`
           : `<span style="color: #fbbf24; font-weight: 600;">✕ Incomplete (${topicAdherence.subjectFound.length}/${topicAdherence.subjectNeeded} needed)</span>`;
 
-        const t1Status = topicAdherence.theme1Ok
-          ? `<span style="color: #34d399; font-weight: 600;">✓ Met (${topicAdherence.theme1Found.length} terms)</span>`
-          : `<span style="color: #fbbf24; font-weight: 600;">✕ Incomplete (${topicAdherence.theme1Found.length}/${topicAdherence.theme1Needed} needed)</span>`;
-
         itemsHtml += `
           <div class="req-item item-missing">
             <div class="req-item-icon">✕</div>
@@ -1885,11 +1866,10 @@ class FluentEdgeApp {
                     <circle cx="12" cy="12" r="10"></circle>
                     <circle cx="12" cy="12" r="3"></circle>
                   </svg>
-                  Required Focus Tree Status:
+                  Required Focus Status:
                 </div>
                 <div style="font-size: 11.5px; color: #cbd5e1; display: flex; flex-direction: column; gap: 4px; margin-top: 4px;">
                   <div><strong style="color: #fbbf24;">• Root Subject:</strong> ${topicAdherence.subjectName} — ${sStatus}</div>
-                  <div><strong style="color: #93c5fd;">• Sub-theme:</strong> ${topicAdherence.theme1Name} — ${t1Status}</div>
                 </div>
               </div>
             </div>
@@ -1905,7 +1885,7 @@ class FluentEdgeApp {
                 <span style="font-size: 11px; color: #34d399; font-weight: 700;">Topic Addressed</span>
               </div>
               <div class="req-item-subtitle">
-                Draft engages directly with root subject <em>${topicAdherence.subjectName}</em> and required sub-theme (<em>${topicAdherence.theme1Name}</em>).
+                Draft engages directly with root subject <em>${topicAdherence.subjectName}</em>.
               </div>
             </div>
           </div>
@@ -3038,10 +3018,7 @@ class FluentEdgeApp {
     }
     if (this.dom.aiPromptFocusBadge) {
       if (this.currentTopic) {
-        const root = this.currentTopic.rootSubject || (this.currentTopic.mainSubject ? this.currentTopic.mainSubject.name : '') || this.currentTopic.category || '';
-        const activeTheme = this.currentTopic.subTheme1 || this.currentTopic.subTheme;
-        const s1 = activeTheme ? (activeTheme.name || activeTheme) : '';
-        const focusText = s1 ? `${root} • ${s1}` : root;
+        const focusText = this.currentTopic.rootSubject || (this.currentTopic.mainSubject ? this.currentTopic.mainSubject.name : '') || this.currentTopic.category || '';
         if (focusText) {
           this.dom.aiPromptFocusBadge.textContent = `🎯 ${focusText}`;
           this.dom.aiPromptFocusBadge.title = `Obligatory Topic Focus: ${focusText}`;
