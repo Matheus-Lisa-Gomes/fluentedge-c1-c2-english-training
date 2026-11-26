@@ -793,7 +793,7 @@ export function evaluateEssay(text, currentTopic, targetLevel = 'C1', activeVoca
 /**
  * Generates an optimized prompt for external LLMs (ChatGPT, Claude, Gemini, etc.)
  * to craft an authentic essay strictly conforming to FluentEdge's CEFR C1/C2 standards,
- * obligatory tree topic adherence (Root Subject + 2 Sub-Themes), all 10 compulsory target lexis,
+ * obligatory tree topic adherence (Root Subject + Sub-Theme), all 10 compulsory target lexis,
  * and minimum syntactic radar complexity.
  */
 export function generateAiEssayPrompt(topic, targetVocabulary = [], targetLevel = 'C1') {
@@ -809,11 +809,10 @@ export function generateAiEssayPrompt(topic, targetVocabulary = [], targetLevel 
     ? topic.directive
     : 'Write an academic essay examining the implications of this subject for contemporary society.';
 
+  const activeTheme = topic?.subTheme1 || topic?.subTheme;
   const rootSubjectName = topic?.mainSubject?.name || 'Academic Core';
-  const subTheme1Name = topic?.subTheme1?.name || 'Theme 1';
-  const subTheme2Name = topic?.subTheme2?.name || 'Theme 2';
-  const subTheme1Lens = topic?.subTheme1?.lens ? ` (Analytical Lens: "${topic.subTheme1.lens}")` : '';
-  const subTheme2Lens = topic?.subTheme2?.lens ? ` (Analytical Lens: "${topic.subTheme2.lens}")` : '';
+  const subThemeName = activeTheme?.name || 'Core Theme';
+  const subThemeLens = activeTheme?.lens ? ` (Analytical Lens: "${activeTheme.lens}")` : '';
   const tensionInfo = topic?.tension
     ? `\n- Core Dialectical Tension: "${topic.tension.name}" (${topic.tension.pole1} vs ${topic.tension.pole2})`
     : '';
@@ -831,11 +830,8 @@ export function generateAiEssayPrompt(topic, targetVocabulary = [], targetLevel 
   const subjectKws = (topic?.mainSubject?.keywords && topic.mainSubject.keywords.length > 0)
     ? `\n    * Domain concepts to weave in: ${topic.mainSubject.keywords.slice(0, 8).join(', ')}`
     : '';
-  const theme1Kws = (topic?.subTheme1?.keywords && topic.subTheme1.keywords.length > 0)
-    ? `\n    * Sub-theme 1 concepts: ${topic.subTheme1.keywords.slice(0, 6).join(', ')}`
-    : '';
-  const theme2Kws = (topic?.subTheme2?.keywords && topic.subTheme2.keywords.length > 0)
-    ? `\n    * Sub-theme 2 concepts: ${topic.subTheme2.keywords.slice(0, 6).join(', ')}`
+  const themeKws = (activeTheme?.keywords && activeTheme.keywords.length > 0)
+    ? `\n    * Sub-theme concepts: ${activeTheme.keywords.slice(0, 6).join(', ')}`
     : '';
 
   const vocabItems = targetVocabulary.map((v, i) => {
@@ -854,18 +850,16 @@ ESSAY TOPIC & TREE ARCHITECTURE:
 - Genre: ${topicType}
 - Prompt Directive: "${topicDirective}"
 - Root Subject: ${rootSubjectName}
-- Sub-Theme 1: ${subTheme1Name}${subTheme1Lens}
-- Sub-Theme 2: ${subTheme2Name}${subTheme2Lens}${tensionInfo}${scopeInfo}${stakeholdersInfo}
+- Sub-Theme: ${subThemeName}${subThemeLens}${tensionInfo}${scopeInfo}${stakeholdersInfo}
 
 MANDATORY ASSESSMENT CRITERIA & CONSTRAINTS:
 
 1. OBLIGATORY TOPIC ADHERENCE & THEMATIC FOCUS (CRITICAL GATEKEEPER):
-   - The essay MUST directly and substantially focus upon the Root Subject (${rootSubjectName}) and synthesize BOTH Sub-Themes (${subTheme1Name} & ${subTheme2Name}) to answer the Prompt Directive.
+   - The essay MUST directly and substantially focus upon the Root Subject (${rootSubjectName}) through the analytical lens of the Sub-Theme (${subThemeName}) to answer the Prompt Directive.
    - Address the dialectical tension${topic?.tension ? ` (${topic.tension.pole1} vs ${topic.tension.pole2})` : ''} within the defined scope.
    - To satisfy the automated topic adherence validator, ensure your essay actively incorporates:
      • Root Subject (${rootSubjectName}): at least 2 distinct domain terms/concepts${subjectKws}
-     • Sub-Theme 1 (${subTheme1Name}): thematic engagement${theme1Kws}
-     • Sub-Theme 2 (${subTheme2Name}): thematic engagement${theme2Kws}
+     • Sub-Theme (${subThemeName}): thematic engagement${themeKws}
 
 2. STRICT LENGTH TARGET:
    - The essay MUST be strictly between ${minWords} and ${maxWords} words (strictly enforced with ±5 words leniency: ${isC2 ? '275 to 325' : '215 to 265'} words allowed; essays outside this range are rejected).
@@ -895,8 +889,8 @@ ${Object.values(SYNTACTIC_PATTERNS).map(s => `   - ${s.name} [${s.level}] (e.g. 
    - Optional Paragraph 5 (if 5 paragraphs): Extended synthesis or separate stakeholder implication analysis.`
      : `Structure strictly into 3 to 4 well-balanced paragraphs adhering to C1 academic essay standards (minimum 3, maximum 4 paragraphs):
    - Paragraph 1: Introduction establishing topic context, scope, and clear thesis stance.
-   - Paragraph 2: Analytical development of the primary sub-theme with concrete justification.
-   - Paragraph 3: Examination of the secondary sub-theme and opposing perspective/tension.
+   - Paragraph 2: Analytical development of the main claim and sub-theme with concrete justification.
+   - Paragraph 3: Examination of opposing perspectives and the core tension.
    - Paragraph 4 (or integrated into Para 3): Concluding synthesis reinforcing the thesis position.`}
 
 OUTPUT INSTRUCTION:

@@ -135,8 +135,6 @@ class FluentEdgeApp {
       topicMainSubjectText: document.getElementById('topicMainSubjectText'),
       topicSubTheme1Node: document.getElementById('topicSubTheme1Node'),
       topicSubTheme1Text: document.getElementById('topicSubTheme1Text'),
-      topicSubTheme2Node: document.getElementById('topicSubTheme2Node'),
-      topicSubTheme2Text: document.getElementById('topicSubTheme2Text'),
       topicDirective: document.getElementById('topicDirective'),
       vocabGrid: document.getElementById('vocabGrid'),
       vocabUsedCounter: document.getElementById('vocabUsedCounter'),
@@ -1061,18 +1059,15 @@ class FluentEdgeApp {
       }
     }
 
-    // Tree nodes: Root Subject, Sub-theme 1, Sub-theme 2
+    // Tree nodes: Root Subject & Sub-theme
     if (this.dom.topicMainSubjectText) {
       this.dom.topicMainSubjectText.textContent = current.mainSubject?.name || 'Academic Core';
       this.dom.topicMainSubjectText.title = `Domain: ${current.category || ''}`;
     }
+    const activeTheme = current.subTheme1 || current.subTheme;
     if (this.dom.topicSubTheme1Text) {
-      this.dom.topicSubTheme1Text.textContent = current.subTheme1?.shortName || current.subTheme1?.name || 'Theme 1';
-      this.dom.topicSubTheme1Text.title = current.subTheme1?.name || '';
-    }
-    if (this.dom.topicSubTheme2Text) {
-      this.dom.topicSubTheme2Text.textContent = current.subTheme2?.shortName || current.subTheme2?.name || 'Theme 2';
-      this.dom.topicSubTheme2Text.title = current.subTheme2?.name || '';
+      this.dom.topicSubTheme1Text.textContent = activeTheme?.shortName || activeTheme?.name || 'Theme';
+      this.dom.topicSubTheme1Text.title = activeTheme?.name || '';
     }
     if (this.dom.topicDirective) {
       this.dom.topicDirective.textContent = current.directive || `Write an academic essay examining the implications of this subject for contemporary society.`;
@@ -1476,7 +1471,7 @@ class FluentEdgeApp {
       }
     }
 
-    // Evaluate Topic Adherence against Obligatory Tree (Root Subject + 2 Sub-themes)
+    // Evaluate Topic Adherence against Obligatory Tree (Root Subject + Sub-theme)
     const topicAdherence = checkTopicAdherence(text, this.currentTopic);
     if (this.dom.topicMainSubjectNode) {
       this.dom.topicMainSubjectNode.classList.toggle('fulfilled', topicAdherence.subjectOk);
@@ -1489,17 +1484,9 @@ class FluentEdgeApp {
     if (this.dom.topicSubTheme1Node) {
       this.dom.topicSubTheme1Node.classList.toggle('fulfilled', topicAdherence.theme1Ok);
       if (topicAdherence.theme1Ok) {
-        this.dom.topicSubTheme1Node.title = `Sub-theme 1 Addressed (${topicAdherence.theme1Found.join(', ')})`;
+        this.dom.topicSubTheme1Node.title = `Sub-theme Addressed (${topicAdherence.theme1Found.join(', ')})`;
       } else {
-        this.dom.topicSubTheme1Node.title = `Sub-theme 1: Need at least ${topicAdherence.theme1Needed} mention/concept (found ${topicAdherence.theme1Found.length})`;
-      }
-    }
-    if (this.dom.topicSubTheme2Node) {
-      this.dom.topicSubTheme2Node.classList.toggle('fulfilled', topicAdherence.theme2Ok);
-      if (topicAdherence.theme2Ok) {
-        this.dom.topicSubTheme2Node.title = `Sub-theme 2 Addressed (${topicAdherence.theme2Found.join(', ')})`;
-      } else {
-        this.dom.topicSubTheme2Node.title = `Sub-theme 2: Need at least ${topicAdherence.theme2Needed} mention/concept (found ${topicAdherence.theme2Found.length})`;
+        this.dom.topicSubTheme1Node.title = `Sub-theme: Need at least ${topicAdherence.theme1Needed} mention/concept (found ${topicAdherence.theme1Found.length})`;
       }
     }
 
@@ -1881,10 +1868,6 @@ class FluentEdgeApp {
           ? `<span style="color: #34d399; font-weight: 600;">✓ Met (${topicAdherence.theme1Found.length} terms)</span>`
           : `<span style="color: #fbbf24; font-weight: 600;">✕ Incomplete (${topicAdherence.theme1Found.length}/${topicAdherence.theme1Needed} needed)</span>`;
 
-        const t2Status = topicAdherence.theme2Ok
-          ? `<span style="color: #34d399; font-weight: 600;">✓ Met (${topicAdherence.theme2Found.length} terms)</span>`
-          : `<span style="color: #fbbf24; font-weight: 600;">✕ Incomplete (${topicAdherence.theme2Found.length}/${topicAdherence.theme2Needed} needed)</span>`;
-
         itemsHtml += `
           <div class="req-item item-missing">
             <div class="req-item-icon">✕</div>
@@ -1906,8 +1889,7 @@ class FluentEdgeApp {
                 </div>
                 <div style="font-size: 11.5px; color: #cbd5e1; display: flex; flex-direction: column; gap: 4px; margin-top: 4px;">
                   <div><strong style="color: #fbbf24;">• Root Subject:</strong> ${topicAdherence.subjectName} — ${sStatus}</div>
-                  <div><strong style="color: #93c5fd;">• Sub-theme 1:</strong> ${topicAdherence.theme1Name} — ${t1Status}</div>
-                  <div><strong style="color: #c084fc;">• Sub-theme 2:</strong> ${topicAdherence.theme2Name} — ${t2Status}</div>
+                  <div><strong style="color: #93c5fd;">• Sub-theme:</strong> ${topicAdherence.theme1Name} — ${t1Status}</div>
                 </div>
               </div>
             </div>
@@ -1923,7 +1905,7 @@ class FluentEdgeApp {
                 <span style="font-size: 11px; color: #34d399; font-weight: 700;">Topic Addressed</span>
               </div>
               <div class="req-item-subtitle">
-                Draft engages directly with root subject <em>${topicAdherence.subjectName}</em> across required sub-themes (<em>${topicAdherence.theme1Name}</em> &amp; <em>${topicAdherence.theme2Name}</em>).
+                Draft engages directly with root subject <em>${topicAdherence.subjectName}</em> and required sub-theme (<em>${topicAdherence.theme1Name}</em>).
               </div>
             </div>
           </div>
@@ -3057,9 +3039,9 @@ class FluentEdgeApp {
     if (this.dom.aiPromptFocusBadge) {
       if (this.currentTopic) {
         const root = this.currentTopic.rootSubject || (this.currentTopic.mainSubject ? this.currentTopic.mainSubject.name : '') || this.currentTopic.category || '';
-        const s1 = this.currentTopic.subTheme1 ? (this.currentTopic.subTheme1.name || this.currentTopic.subTheme1) : '';
-        const s2 = this.currentTopic.subTheme2 ? (this.currentTopic.subTheme2.name || this.currentTopic.subTheme2) : '';
-        const focusText = (s1 && s2) ? `${root} • ${s1} & ${s2}` : root;
+        const activeTheme = this.currentTopic.subTheme1 || this.currentTopic.subTheme;
+        const s1 = activeTheme ? (activeTheme.name || activeTheme) : '';
+        const focusText = s1 ? `${root} • ${s1}` : root;
         if (focusText) {
           this.dom.aiPromptFocusBadge.textContent = `🎯 ${focusText}`;
           this.dom.aiPromptFocusBadge.title = `Obligatory Topic Focus: ${focusText}`;

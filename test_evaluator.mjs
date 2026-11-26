@@ -152,13 +152,12 @@ console.log("Prompt includes syntax radar requirements:", promptHasSyntaxRules);
 console.log("Prompt specifies clean raw output:", promptHasOutputRule);
 console.log("Prompt specifies Obligatory Topic Adherence gate:", promptHasAdherenceGate);
 
-console.log("\n=== TEST 8: Tree Topic Architecture (Main Subject + 2 Sub-Themes) ===");
+console.log("\n=== TEST 8: Tree Topic Architecture (Root Subject + Single Sub-Theme) ===");
 const randomTreeTopic = generateRandomTreeTopic('C1');
 console.log("Random Tree Topic ID:", randomTreeTopic.id);
 console.log("Random Tree Topic Title:", randomTreeTopic.title);
 console.log("Root Subject:", randomTreeTopic.mainSubject.name);
-console.log("Sub-Theme 1:", randomTreeTopic.subTheme1.name);
-console.log("Sub-Theme 2:", randomTreeTopic.subTheme2.name);
+console.log("Sub-Theme:", randomTreeTopic.subTheme1.name);
 console.log("Directive:", randomTreeTopic.directive);
 
 const treeSubjectsValid = MAIN_SUBJECTS.length >= 15;
@@ -166,10 +165,10 @@ const treeSubThemesValid = SUB_THEMES.length >= 15;
 const topicHasTreeProps = Boolean(
   randomTreeTopic.mainSubject &&
   randomTreeTopic.subTheme1 &&
-  randomTreeTopic.subTheme2 &&
-  randomTreeTopic.subTheme1.id !== randomTreeTopic.subTheme2.id &&
+  !randomTreeTopic.subTheme2 &&
   randomTreeTopic.directive &&
-  randomTreeTopic.title
+  randomTreeTopic.title &&
+  randomTreeTopic.title.length <= 85
 );
 
 const treePrompt = generateAiEssayPrompt(randomTreeTopic, customVocab, 'C1');
@@ -178,7 +177,7 @@ const treePromptIncludesDirective = treePrompt.includes(randomTreeTopic.directiv
 
 console.log("Main Subjects Pool Count >= 15:", treeSubjectsValid, `(${MAIN_SUBJECTS.length})`);
 console.log("Sub-Themes Pool Count >= 15:", treeSubThemesValid, `(${SUB_THEMES.length})`);
-console.log("Random Tree Topic Has 2 Distinct Sub-Themes:", topicHasTreeProps);
+console.log("Random Tree Topic Has 1 Sub-Theme & Concise Title:", topicHasTreeProps);
 console.log("AI Prompt embeds Root Subject:", treePromptIncludesSubject);
 console.log("AI Prompt embeds Directive:", treePromptIncludesDirective);
 
@@ -192,15 +191,14 @@ const lexisGuardPassed = isPartialBlocked &&
                          isCompleteFulfilled &&
                          missingWordsComplete.length === 0;
 
-console.log("\n=== TEST 9: Obligatory Topic Adherence Guard (Root Subject + 2 Sub-Themes) ===");
+console.log("\n=== TEST 9: Obligatory Topic Adherence Guard (Root Subject + Sub-Theme) ===");
 const adherenceC1Pass = checkTopicAdherence(c1ModelEssay, topicAI);
 const adherenceOffTopic = checkTopicAdherence("Culinary traditions require fresh herbs and delicate seasoning.", topicAI);
 const adherenceC2Pass = checkTopicAdherence(c2ModelEssay, topicC2);
 
 console.log("C1 Essay on AI Topic Passes:", adherenceC1Pass.passes, "(Expected: true)");
 console.log("C1 Subject Terms Found:", adherenceC1Pass.subjectFound.length, "(Expected: >= 2)");
-console.log("C1 Theme 1 Terms Found:", adherenceC1Pass.theme1Found.length, "(Expected: >= 1)");
-console.log("C1 Theme 2 Terms Found:", adherenceC1Pass.theme2Found.length, "(Expected: >= 1)");
+console.log("C1 Sub-Theme Terms Found:", adherenceC1Pass.theme1Found.length, "(Expected: >= 1)");
 console.log("Off-Topic Essay Passes:", adherenceOffTopic.passes, "(Expected: false)");
 console.log("Off-Topic Feedback:", adherenceOffTopic.feedback);
 console.log("C2 Essay on Epistemic Topic Passes:", adherenceC2Pass.passes, "(Expected: true)");
@@ -208,7 +206,6 @@ console.log("C2 Essay on Epistemic Topic Passes:", adherenceC2Pass.passes, "(Exp
 const topicAdherenceTestPassed = adherenceC1Pass.passes &&
                                  adherenceC1Pass.subjectOk &&
                                  adherenceC1Pass.theme1Ok &&
-                                 adherenceC1Pass.theme2Ok &&
                                  !adherenceOffTopic.passes &&
                                  adherenceC2Pass.passes;
 
@@ -282,13 +279,12 @@ const startTopic = getDefaultStartingTopic('C1');
 console.log("Default Starting Topic ID:", startTopic.id);
 console.log("Default Starting Topic Title:", startTopic.title);
 console.log("Default Root Subject:", startTopic.mainSubject.name, "| Complexity:", startTopic.complexity, "(Expected: 1 / Easy)");
-console.log("Default Sub-theme 1:", startTopic.subTheme1.name);
-console.log("Default Sub-theme 2:", startTopic.subTheme2.name);
+console.log("Default Sub-theme:", startTopic.subTheme1.name);
 
 const startTopicValid = startTopic.complexity === 1 &&
                         startTopic.mainSubject.id === 'social-media-daily' &&
                         startTopic.subTheme1.id === 'personal-growth' &&
-                        startTopic.subTheme2.id === 'creativity';
+                        !startTopic.subTheme2;
 
 console.log("Default Starting Topic Valid & Easy:", startTopicValid);
 
@@ -300,10 +296,10 @@ const techTopicHasProps = Boolean(
   randomTechTopic.isTechTopic === true &&
   randomTechTopic.mainSubject &&
   randomTechTopic.subTheme1 &&
-  randomTechTopic.subTheme2 &&
-  randomTechTopic.subTheme1.id !== randomTechTopic.subTheme2.id &&
+  !randomTechTopic.subTheme2 &&
   randomTechTopic.directive &&
-  randomTechTopic.title
+  randomTechTopic.title &&
+  randomTechTopic.title.length <= 85
 );
 
 const easyTechTopic = generateRandomTechTreeTopic('C1', null, Math.random, 1);
@@ -315,8 +311,7 @@ const techDiffTierValid = easyTechTopic.complexity === 1 && medTechTopic.complex
 const sampleTechTopic = generateRandomTechTreeTopic('C1', null, () => 0.05);
 const kwsSub = sampleTechTopic.mainSubject.keywords;
 const kwsT1 = sampleTechTopic.subTheme1.keywords;
-const kwsT2 = sampleTechTopic.subTheme2.keywords;
-const mockTechEssay = `The strategic adoption of ${kwsSub[0]} across our organization optimizes modern ${kwsSub[1]}. By actively incorporating ${kwsT1[0]}, our engineering squads safeguard critical ${kwsT2[0]} across enterprise systems.`;
+const mockTechEssay = `The strategic adoption of ${kwsSub[0]} across our organization optimizes modern ${kwsSub[1]}. By actively incorporating ${kwsT1[0]}, our engineering squads strengthen system delivery.`;
 const techAdherencePass = checkTopicAdherence(mockTechEssay, sampleTechTopic);
 const mockOffTopic = `Culinary traditions and gastronomic experiences celebrate the delicate flavor of organic herbs.`;
 const techAdherenceFail = checkTopicAdherence(mockOffTopic, sampleTechTopic);

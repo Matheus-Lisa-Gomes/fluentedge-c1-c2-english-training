@@ -147,7 +147,7 @@ expectTrue('Topic has title', !!t1.title);
 expectTrue('Topic has directive', !!t1.directive);
 expectTrue('Topic has mainSubject', !!t1.mainSubject);
 expectTrue('Topic has subTheme1', !!t1.subTheme1);
-expectTrue('Topic has subTheme2', !!t1.subTheme2);
+expectTrue('Topic omits subTheme2 (single sub-theme)', t1.subTheme2 === undefined);
 expectTrue('Topic has tension', !!t1.tension);
 expectTrue('Topic has scope', !!t1.scope);
 expectTrue('Topic has seed', !!t1.seed);
@@ -187,7 +187,7 @@ var v1 = validateTopic(validTopic);
 expectTrue('Valid topic passes validation', v1.valid);
 expect('No errors on valid topic', v1.errors.length, 0);
 
-var badTopic = { mainSubject: null, subTheme1: null, subTheme2: null, tension: null, promptType: null, scope: null, title: '', directive: '' };
+var badTopic = { mainSubject: null, subTheme1: null, tension: null, promptType: null, scope: null, title: '', directive: '' };
 var v2 = validateTopic(badTopic);
 expectFalse('Null-field topic fails validation', v2.valid);
 expectTrue('Multiple errors reported', v2.errors.length > 3);
@@ -214,7 +214,7 @@ expectTrue('Random C1 topic has tension', !!r1.tension);
 expectTrue('Random C1 topic has scope', !!r1.scope);
 expectTrue('Random C1 topic mainSubject exists', !!r1.mainSubject);
 expectTrue('Random C1 topic subTheme1 exists', !!r1.subTheme1);
-expectTrue('Random C1 topic subTheme2 exists', !!r1.subTheme2);
+expectTrue('Random C1 topic omits subTheme2', r1.subTheme2 === undefined);
 expect('Random C1 topic cefrTarget is C1 / C2', r1.cefrTarget, 'C1 / C2');
 
 // Same seed -> same subject (note: cooldown state from TOPICS init means the

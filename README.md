@@ -79,22 +79,21 @@ Before drafting an essay, candidates are equipped with an expertly curated 10-wo
 #### A. Tree Topic Architecture
 Instead of static, repetitive prompts, FluentEdge utilizes a procedural combinatorial **Tree Architecture**:
 * **Root Subject**: 36 comprehensive academic domains covering technology, governance, ethics, philosophy, urbanism, environment, and social dynamics.
-* **Two Sub-Themes**: 26 thematic lenses branching from the root subject to form nuanced essay questions.
+* **Single Sub-Theme**: 26 focused thematic lenses branching from the root subject to form clear, concise essay questions without prompt bloat.
 * **Tension & Scope**: Integrated philosophical tension (e.g., *Individual Freedom vs Collective Welfare*, *Innovation vs Regulation*) and societal scope (e.g., *at the individual level*, *for nation-states*).
 * **Tiered Difficulty Filter (`Alt+D`)**:
   * **Easy (Tier 1)**: Relatable, grounded everyday topics (*Social Media & Daily Life*, *Remote Work*, *Urban Transportation*).
   * **Medium (Tier 2)**: Structural and institutional analyses (*Food Security*, *Tertiary Education*, *Monopolies*).
   * **Hard (Tier 3)**: Complex epistemic and existential inquiries (*Epistemic Authority*, *Neurotechnology*, *Transhumanism*).
   * **All Difficulties**: Unrestricted full-pool generation.
-* **Default Starting Topic**: A carefully selected, accessible Easy-tier topic (*Social Media & Daily Life* with *Personal Growth & Self-Improvement* and *Creativity & Innovation*) to provide an inviting entry point without political controversy.
+* **Default Starting Topic**: A carefully selected, accessible Easy-tier topic (*Social Media & Daily Life: Personal Growth*) to provide a clean, inviting entry point.
 * **Instant Topic Re-roll (`Alt+T`)**: Draw new combinations anytime respecting the active difficulty filter.
 * **Professional Tech Topic Engine (`Alt+K`)**: Draw exclusive workplace scenarios and engineering dilemmas tailored to the tech industry (e.g., *Microservices vs Monolith*, *Technical Debt Modernization*, *Zero-Trust Security*, *Enterprise LLM Guardrails*, *Cloud FinOps*, *CI/CD Pipelines*) with authentic engineering prompts (Architectural Decision Records, executive leadership memos, and post-mortem mitigation strategies).
 
 #### B. Obligatory Focus & Topic Adherence Gatekeeper
 Candidates cannot bypass the essay topic or write generic boilerplate text. The natural language evaluator verifies:
 1. Meaningful engagement with the **Root Subject** (minimum 2 key domain terms/concepts).
-2. Meaningful engagement with **Sub-Theme 1** (minimum 1 thematic concept).
-3. Meaningful engagement with **Sub-Theme 2** (minimum 1 thematic concept).
+2. Meaningful engagement with the **Sub-Theme** (minimum 1 thematic concept).
 If an essay drifts off-topic, the assessment gatekeeper blocks progression and highlights which thematic nodes are missing.
 
 #### C. Obligatory Word Count & Paragraph Gates (with ±5 Leniency)

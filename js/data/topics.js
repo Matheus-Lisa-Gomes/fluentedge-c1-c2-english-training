@@ -958,15 +958,14 @@ const DIFFICULTY_PROFILES = {
  * All matching is purely client-side: case-insensitive word-boundary substring search.
  *
  * Thresholds:
- *   Subject  → at least 2 distinct keyword matches
- *   Theme 1  → at least 1 distinct keyword match
- *   Theme 2  → at least 1 distinct keyword match
+ *   Subject    → at least 2 distinct keyword matches
+ *   Sub-theme  → at least 1 distinct keyword match
  *
  * @param {string} essayText
  * @param {Object} topic  — full topic object from generateTopicFromTree / generateRandomTreeTopic
- * @returns {{ passes: boolean, subjectOk: boolean, theme1Ok: boolean, theme2Ok: boolean,
- *             subjectFound: string[], theme1Found: string[], theme2Found: string[],
- *             subjectNeeded: number, theme1Needed: number, theme2Needed: number,
+ * @returns {{ passes: boolean, subjectOk: boolean, theme1Ok: boolean,
+ *             subjectFound: string[], theme1Found: string[],
+ *             subjectNeeded: number, theme1Needed: number,
  *             feedback: string }}
  */
 export function checkTopicAdherence(essayText, topic) {
@@ -975,13 +974,10 @@ export function checkTopicAdherence(essayText, topic) {
       passes: false,
       subjectOk: false,
       theme1Ok: false,
-      theme2Ok: false,
       subjectFound: [],
       theme1Found: [],
-      theme2Found: [],
       subjectNeeded: 2,
       theme1Needed: 1,
-      theme2Needed: 1,
       feedback: 'No essay or topic provided.'
     };
   }
@@ -1016,34 +1012,26 @@ export function checkTopicAdherence(essayText, topic) {
     subjectKeywords.push(topic.mainSubject.shortName);
   }
 
-  var theme1Keywords = (topic.subTheme1 && topic.subTheme1.keywords) ? topic.subTheme1.keywords.slice() : [];
-  if (topic.subTheme1 && topic.subTheme1.name) theme1Keywords.push(topic.subTheme1.name);
-  if (topic.subTheme1 && topic.subTheme1.shortName && !theme1Keywords.includes(topic.subTheme1.shortName)) {
-    theme1Keywords.push(topic.subTheme1.shortName);
-  }
-
-  var theme2Keywords = (topic.subTheme2 && topic.subTheme2.keywords) ? topic.subTheme2.keywords.slice() : [];
-  if (topic.subTheme2 && topic.subTheme2.name) theme2Keywords.push(topic.subTheme2.name);
-  if (topic.subTheme2 && topic.subTheme2.shortName && !theme2Keywords.includes(topic.subTheme2.shortName)) {
-    theme2Keywords.push(topic.subTheme2.shortName);
+  var activeTheme = topic.subTheme1 || topic.subTheme;
+  var theme1Keywords = (activeTheme && activeTheme.keywords) ? activeTheme.keywords.slice() : [];
+  if (activeTheme && activeTheme.name) theme1Keywords.push(activeTheme.name);
+  if (activeTheme && activeTheme.shortName && !theme1Keywords.includes(activeTheme.shortName)) {
+    theme1Keywords.push(activeTheme.shortName);
   }
 
   var subjectFound = findKeywords(subjectKeywords);
   var theme1Found  = findKeywords(theme1Keywords);
-  var theme2Found  = findKeywords(theme2Keywords);
 
   var SUBJECT_MIN = 2;
   var THEME_MIN   = 1;
 
   var subjectOk = subjectFound.length >= SUBJECT_MIN;
   var theme1Ok  = theme1Found.length  >= THEME_MIN;
-  var theme2Ok  = theme2Found.length  >= THEME_MIN;
-  var passes    = subjectOk && theme1Ok && theme2Ok;
+  var passes    = subjectOk && theme1Ok;
 
   var parts = [];
   var sName = topic.mainSubject ? topic.mainSubject.shortName || topic.mainSubject.name : 'the subject';
-  var t1Name = topic.subTheme1 ? topic.subTheme1.shortName || topic.subTheme1.name : 'Sub-theme 1';
-  var t2Name = topic.subTheme2 ? topic.subTheme2.shortName || topic.subTheme2.name : 'Sub-theme 2';
+  var t1Name = activeTheme ? activeTheme.shortName || activeTheme.name : 'Sub-theme';
 
   if (!subjectOk) {
     parts.push('address the root subject (' + sName + ' — at least ' + SUBJECT_MIN + ' core terms/concepts needed, currently ' + subjectFound.length + ')');
@@ -1051,28 +1039,21 @@ export function checkTopicAdherence(essayText, topic) {
   if (!theme1Ok) {
     parts.push('engage with ' + t1Name + ' (at least ' + THEME_MIN + ' thematic concept needed, currently ' + theme1Found.length + ')');
   }
-  if (!theme2Ok) {
-    parts.push('engage with ' + t2Name + ' (at least ' + THEME_MIN + ' thematic concept needed, currently ' + theme2Found.length + ')');
-  }
 
   var feedback = passes
-    ? 'Essay sufficiently addresses all required topic areas (' + sName + ' + ' + t1Name + ' & ' + t2Name + ').'
+    ? 'Essay sufficiently addresses all required topic areas (' + sName + ' + ' + t1Name + ').'
     : 'Your essay must ' + parts.join(', ') + ' to satisfy the Obligatory Focus requirement.';
 
   return {
     passes: passes,
     subjectOk: subjectOk,
     theme1Ok: theme1Ok,
-    theme2Ok: theme2Ok,
     subjectFound: subjectFound,
     theme1Found: theme1Found,
-    theme2Found: theme2Found,
     subjectNeeded: SUBJECT_MIN,
     theme1Needed: THEME_MIN,
-    theme2Needed: THEME_MIN,
     subjectName: sName,
     theme1Name: t1Name,
-    theme2Name: t2Name,
     feedback: feedback
   };
 }
@@ -1093,19 +1074,19 @@ export function tensionCompatible(tension, theme) {
 
 export function validateTopic(topic) {
   var errors = [];
+  var activeTheme = topic.subTheme1 || topic.subTheme;
   if (!topic.mainSubject)  errors.push('Missing mainSubject');
-  if (!topic.subTheme1)    errors.push('Missing subTheme1');
-  if (!topic.subTheme2)    errors.push('Missing subTheme2');
+  if (!activeTheme)        errors.push('Missing subTheme1');
   if (!topic.tension)      errors.push('Missing tension');
   if (!topic.promptType)   errors.push('Missing promptType');
   if (!topic.scope)        errors.push('Missing scope');
   if (!topic.directive || topic.directive.trim().length < 20) errors.push('Directive too short');
   if (!topic.title || topic.title.trim().length < 5)          errors.push('Title too short');
-  if (topic.mainSubject && topic.subTheme1 && !isCompatible(topic.mainSubject, topic.subTheme1)) {
-    errors.push('Theme "' + topic.subTheme1.id + '" incompatible with subject "' + topic.mainSubject.id + '"');
+  if (topic.mainSubject && activeTheme && !isCompatible(topic.mainSubject, activeTheme)) {
+    errors.push('Theme "' + activeTheme.id + '" incompatible with subject "' + topic.mainSubject.id + '"');
   }
-  if (topic.tension && topic.subTheme1 && !tensionCompatible(topic.tension, topic.subTheme1)) {
-    errors.push('Tension "' + topic.tension.id + '" incompatible with theme "' + topic.subTheme1.id + '"');
+  if (topic.tension && activeTheme && !tensionCompatible(topic.tension, activeTheme)) {
+    errors.push('Tension "' + topic.tension.id + '" incompatible with theme "' + activeTheme.id + '"');
   }
   return { valid: errors.length === 0, errors: errors };
 }
@@ -1155,24 +1136,36 @@ function _stk(stakeholders) {
   return rest.join(', ') + ' and ' + last;
 }
 
-function _buildTitle(subject, primaryTheme, secondaryTheme, tension) {
+function _buildTitle(subject, primaryTheme) {
+  var subjLabel = subject.shortName || subject.name;
   var patterns = [
-    function() { return subject.name + ': ' + primaryTheme.shortName + ' and ' + secondaryTheme.shortName; },
-    function() { return subject.name + ', ' + primaryTheme.shortName + ' & the Tension of ' + tension.name; },
-    function() { return primaryTheme.shortName + ' in the Age of ' + subject.name + ': The ' + tension.name + ' Debate'; },
-    function() { return subject.name + ' and ' + primaryTheme.shortName + ': Implications for ' + secondaryTheme.shortName; },
-    function() { return 'The ' + tension.name + ' Dilemma: ' + subject.name + ' through the Lens of ' + primaryTheme.shortName; }
+    function() { return subject.name + ': ' + primaryTheme.shortName; },
+    function() { return primaryTheme.shortName + ' and ' + subjLabel; },
+    function() { return subject.name + ' & ' + primaryTheme.shortName; },
+    function() { return primaryTheme.shortName + ' in the Age of ' + subjLabel; }
   ];
   return _pick(patterns)();
 }
 
 // =============================================================================
-// 12. CORE TOPIC GENERATOR (backward compatible)
+// 12. CORE TOPIC GENERATOR (backward compatible 4-arg or 5-arg signature)
 // =============================================================================
 
-export function generateTopicFromTree(subject, primaryTheme, secondaryTheme, targetLevel, overrides) {
-  targetLevel = targetLevel || 'C1';
-  overrides   = overrides || {};
+export function generateTopicFromTree(subject, primaryTheme, targetLevelOrLegacyTheme, maybeLevelOrOverrides, maybeOverrides) {
+  var targetLevel = 'C1';
+  var overrides = {};
+
+  if (targetLevelOrLegacyTheme === 'C1' || targetLevelOrLegacyTheme === 'C2' || targetLevelOrLegacyTheme === undefined) {
+    targetLevel = targetLevelOrLegacyTheme || 'C1';
+    overrides = maybeLevelOrOverrides || {};
+  } else if (targetLevelOrLegacyTheme && typeof targetLevelOrLegacyTheme === 'object' && !targetLevelOrLegacyTheme.id) {
+    // 3-arg (subject, theme, overrides)
+    overrides = targetLevelOrLegacyTheme;
+  } else {
+    // Legacy 5-arg (subject, primaryTheme, ignoredSecondaryTheme, targetLevel, overrides)
+    targetLevel = maybeLevelOrOverrides || 'C1';
+    overrides = maybeOverrides || {};
+  }
 
   var sub = (typeof subject === 'string')
     ? (MAIN_SUBJECTS.find(function(s) { return s.id === subject; }) || MAIN_SUBJECTS[0])
@@ -1180,9 +1173,6 @@ export function generateTopicFromTree(subject, primaryTheme, secondaryTheme, tar
   var th1 = (typeof primaryTheme === 'string')
     ? (SUB_THEMES.find(function(t) { return t.id === primaryTheme; }) || SUB_THEMES[0])
     : primaryTheme;
-  var th2 = (typeof secondaryTheme === 'string')
-    ? (SUB_THEMES.find(function(t) { return t.id === secondaryTheme; }) || SUB_THEMES[1])
-    : secondaryTheme;
 
   var tension = (overrides.tension && typeof overrides.tension === 'object')
     ? overrides.tension
@@ -1196,16 +1186,16 @@ export function generateTopicFromTree(subject, primaryTheme, secondaryTheme, tar
   var directive = overrides.customDirective
     || promptTypeObj.generate(sub, th1, tension, scope, stakeholders);
 
-  var title = overrides.customTitle || _buildTitle(sub, th1, th2, tension);
-  var id    = overrides.id || ('tree-' + sub.id + '-' + th1.id + '-' + th2.id);
+  var title = overrides.customTitle || _buildTitle(sub, th1);
+  var id    = overrides.id || ('tree-' + sub.id + '-' + th1.id);
 
   return {
     id: id,
     title: title,
     directive: directive,
     mainSubject: sub,
+    subTheme: th1,
     subTheme1: th1,
-    subTheme2: th2,
     complexity: sub.complexity || 2,
     complexityLabel: sub.complexity === 1 ? 'Easy' : (sub.complexity === 2 ? 'Medium' : 'Hard'),
     category: sub.domain || 'Contemporary Academic Discourse',
@@ -1220,7 +1210,6 @@ export function generateTopicFromTree(subject, primaryTheme, secondaryTheme, tar
     seed: {
       subjectId: sub.id,
       themeId: th1.id,
-      secondaryThemeId: th2.id,
       tensionId: tension.id,
       promptTypeId: promptTypeObj.id,
       scopeId: scope.id,
@@ -1289,34 +1278,20 @@ export function generateRandomTreeTopic(targetLevel, excludeSubjectId, rng, diff
   );
   _markUsed(subject.id, primaryTheme.id);
 
-  // Step 3: secondary theme
-  var secondaryCandidates = SUB_THEMES.filter(function(t) {
-    var match = t.id !== primaryTheme.id && compatibleThemeIds.includes(t.id);
-    return tier ? (match && t.complexity === tier) : match;
-  });
-  if (secondaryCandidates.length === 0) {
-    secondaryCandidates = SUB_THEMES.filter(function(t) {
-      return t.id !== primaryTheme.id && compatibleThemeIds.includes(t.id);
-    });
-  }
-  var secondaryTheme = secondaryCandidates.length > 0
-    ? _pick(secondaryCandidates, rng)
-    : _pick(SUB_THEMES.filter(function(t) { return t.id !== primaryTheme.id; }), rng);
-
-  // Step 4: tension compatible with primary theme
+  // Step 3: tension compatible with primary theme
   var compatibleTensions = TENSIONS.filter(function(t) {
     return t.compatibleThemes.includes(primaryTheme.id);
   });
   var tension = compatibleTensions.length > 0 ? _pick(compatibleTensions, rng) : _pick(TENSIONS, rng);
 
-  // Step 5: scope
+  // Step 4: scope
   var scope = _pick(SCOPES, rng);
 
-  // Step 6: stakeholders (2-3 distinct)
+  // Step 5: stakeholders (2-3 distinct)
   var shuffled = STAKEHOLDERS.slice().sort(function() { return rng() - 0.5; });
   var stakeholders = shuffled.slice(0, 1 + Math.floor(rng() * 2) + 1);
 
-  // Step 7: prompt type (weighted by difficulty profile)
+  // Step 6: prompt type (weighted by difficulty profile)
   var preferredSet = {};
   profile.preferredPromptTypes.forEach(function(id) { preferredSet[id] = true; });
   var promptType = _weightedPick(
@@ -1325,7 +1300,7 @@ export function generateRandomTreeTopic(targetLevel, excludeSubjectId, rng, diff
     rng
   );
 
-  var topic = generateTopicFromTree(subject, primaryTheme, secondaryTheme, targetLevel, {
+  var topic = generateTopicFromTree(subject, primaryTheme, targetLevel, {
     tension: tension, scope: scope, stakeholders: stakeholders, promptType: promptType
   });
 
@@ -1340,19 +1315,19 @@ export function generateRandomTreeTopic(targetLevel, excludeSubjectId, rng, diff
 /**
  * Returns the default starting topic for the website.
  * Always returns a consistent, accessible Easy-tier topic (Social Media & Daily Life
- * + Personal Growth & Self-Improvement + Creativity & Innovation).
+ * + Personal Growth & Self-Improvement).
  */
 export function getDefaultStartingTopic(targetLevel = 'C1') {
   var subject = MAIN_SUBJECTS.find(function(s) { return s.id === 'social-media-daily'; }) || MAIN_SUBJECTS[0];
   var sub1 = SUB_THEMES.find(function(t) { return t.id === 'personal-growth'; }) || SUB_THEMES[0];
-  var sub2 = SUB_THEMES.find(function(t) { return t.id === 'creativity'; }) || SUB_THEMES[1];
   var promptType = PROMPT_TYPES.find(function(p) { return p.id === 'evaluate'; }) || PROMPT_TYPES[1];
   var scope = SCOPES.find(function(sc) { return sc.id === 'individual'; }) || SCOPES[0];
   var tension = TENSIONS.find(function(tn) { return tn.id === 'convenience-vs-independence'; }) || TENSIONS[3];
-  return generateTopicFromTree(subject, sub1, sub2, targetLevel, {
+  return generateTopicFromTree(subject, sub1, targetLevel, {
     promptType: promptType,
     scope: scope,
-    tension: tension
+    tension: tension,
+    customTitle: subject.name + ': ' + sub1.shortName
   });
 }
 
@@ -1810,13 +1785,13 @@ export const TECH_PROMPT_TYPES = [
   }
 ];
 
-function _buildTechTitle(subject, primaryTheme, secondaryTheme, tension) {
+function _buildTechTitle(subject, primaryTheme) {
+  var subjLabel = subject.shortName || subject.name;
   var patterns = [
-    function() { return subject.name + ': Balancing ' + primaryTheme.shortName + ' with ' + secondaryTheme.shortName; },
-    function() { return subject.name + ' in Modern Enterprise Engineering: The ' + tension.name + ' Trade-Off'; },
-    function() { return 'Architectural Modernization: ' + subject.name + ' through the Lens of ' + primaryTheme.shortName; },
-    function() { return 'Engineering Strategy: ' + subject.name + ', ' + primaryTheme.shortName + ' & ' + secondaryTheme.shortName; },
-    function() { return 'The ' + tension.name + ' Conundrum: ' + subject.name + ' and Its Impact on ' + primaryTheme.shortName; }
+    function() { return subject.name + ': ' + primaryTheme.shortName; },
+    function() { return subjLabel + ' and ' + primaryTheme.shortName; },
+    function() { return primaryTheme.shortName + ' in ' + subject.name; },
+    function() { return 'Navigating ' + primaryTheme.shortName + ' in ' + subjLabel; }
   ];
   return _pick(patterns)();
 }
@@ -1884,45 +1859,33 @@ export function generateRandomTechTreeTopic(targetLevel, excludeSubjectId, rng, 
   var primaryTheme = _pick(eligibleThemes, rng);
   _markTechUsed(subject.id, primaryTheme.id);
 
-  // Step 3: secondary tech theme
-  var secondaryCandidates = TECH_SUB_THEMES.filter(function(t) {
-    var match = t.id !== primaryTheme.id && compatibleThemeIds.includes(t.id);
-    return tier ? (match && t.complexity === tier) : match;
-  });
-  if (secondaryCandidates.length === 0) {
-    secondaryCandidates = TECH_SUB_THEMES.filter(function(t) { return t.id !== primaryTheme.id; });
-  }
-  var secondaryTheme = secondaryCandidates.length > 0
-    ? _pick(secondaryCandidates, rng)
-    : TECH_SUB_THEMES[0];
-
-  // Step 4: tension
+  // Step 3: tension
   var compatibleTensions = TECH_TENSIONS.filter(function(t) {
     return t.compatibleThemes.includes(primaryTheme.id);
   });
   var tension = compatibleTensions.length > 0 ? _pick(compatibleTensions, rng) : _pick(TECH_TENSIONS, rng);
 
-  // Step 5: scope
+  // Step 4: scope
   var scope = _pick(TECH_SCOPES, rng);
 
-  // Step 6: stakeholders (2 distinct)
+  // Step 5: stakeholders (2 distinct)
   var shuffled = TECH_STAKEHOLDERS.slice().sort(function() { return rng() - 0.5; });
   var stakeholders = shuffled.slice(0, 1 + Math.floor(rng() * 2) + 1);
 
-  // Step 7: prompt type
+  // Step 6: prompt type
   var promptType = _pick(TECH_PROMPT_TYPES, rng);
 
   var directive = promptType.generate(subject, primaryTheme, tension, scope, stakeholders);
-  var title = _buildTechTitle(subject, primaryTheme, secondaryTheme, tension);
-  var id = 'tech-tree-' + subject.id + '-' + primaryTheme.id + '-' + secondaryTheme.id;
+  var title = _buildTechTitle(subject, primaryTheme);
+  var id = 'tech-tree-' + subject.id + '-' + primaryTheme.id;
 
   var topic = {
     id: id,
     title: title,
     directive: directive,
     mainSubject: subject,
+    subTheme: primaryTheme,
     subTheme1: primaryTheme,
-    subTheme2: secondaryTheme,
     complexity: subject.complexity || 2,
     complexityLabel: subject.complexity === 1 ? 'Easy' : (subject.complexity === 2 ? 'Medium' : 'Hard'),
     category: subject.domain || 'Software Engineering & Enterprise Tech',
@@ -1938,7 +1901,6 @@ export function generateRandomTechTreeTopic(targetLevel, excludeSubjectId, rng, 
     seed: {
       subjectId: subject.id,
       themeId: primaryTheme.id,
-      secondaryThemeId: secondaryTheme.id,
       tensionId: tension.id,
       promptTypeId: promptType.id,
       scopeId: scope.id,
