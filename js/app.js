@@ -1362,17 +1362,56 @@ class FluentEdgeApp {
     }
 
     if (this.dom.radarBadgesRow) {
-      if (detectedStructuresCount > 0) {
-        this.dom.radarBadgesRow.innerHTML = metrics.detectedGrammar.map(g => `
-          <span class="radar-badge active">
-            ✓ ${g.name}
-          </span>
-        `).join('');
+      const checklist = Array.isArray(metrics.syntaxChecklist) ? metrics.syntaxChecklist : [];
+      const c1Items = checklist.filter(item => item.level === 'C1');
+      const c2Items = checklist.filter(item => item.level === 'C2');
+      const bonusC2Matched = c2Items.filter(item => item.matched);
+
+      const renderStructBox = (item, showLevelTag = false) => `
+        <div class="radar-struct-box ${item.matched ? 'matched' : 'pending'}"
+             data-structure="${item.id}"
+             title="${item.description}">
+          <div class="radar-box-top">
+            <span class="radar-struct-name">${item.name}</span>
+            ${item.matched
+              ? '<span class="radar-box-status" aria-label="Completed">✓</span>'
+              : (showLevelTag ? `<span class="radar-struct-lvl lvl-${item.level.toLowerCase()}">${item.level}</span>` : '')}
+          </div>
+          <div class="radar-box-example">${item.example || item.description}</div>
+        </div>
+      `;
+
+      if (isC2) {
+        this.dom.radarBadgesRow.innerHTML = `
+          <div class="radar-checklist-group">
+            <span class="radar-group-label is-c2">C2 Mastery Targets (10)</span>
+            <div class="radar-struct-grid">
+              ${c2Items.map(item => renderStructBox(item, true)).join('')}
+            </div>
+          </div>
+          <div class="radar-checklist-group">
+            <span class="radar-group-label is-c1">C1 Core Structures (10)</span>
+            <div class="radar-struct-grid">
+              ${c1Items.map(item => renderStructBox(item, true)).join('')}
+            </div>
+          </div>
+        `;
       } else {
         this.dom.radarBadgesRow.innerHTML = `
-          <span class="radar-badge-empty">
-            No advanced structures detected yet. Incorporate at least ${minRequiredStructures} complex patterns (${levelLabel} standard) to unlock evaluation.
-          </span>
+          <div class="radar-checklist-group">
+            <span class="radar-group-label is-c1">C1 Core Structures (10 · Use any ${minRequiredStructures}+)</span>
+            <div class="radar-struct-grid">
+              ${c1Items.map(item => renderStructBox(item, false)).join('')}
+            </div>
+          </div>
+          ${bonusC2Matched.length > 0 ? `
+            <div class="radar-checklist-group">
+              <span class="radar-group-label is-c2">Bonus C2 Structures Detected</span>
+              <div class="radar-struct-grid">
+                ${bonusC2Matched.map(item => renderStructBox(item, true)).join('')}
+              </div>
+            </div>
+          ` : ''}
         `;
       }
     }

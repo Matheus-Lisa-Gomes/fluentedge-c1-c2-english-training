@@ -28,78 +28,166 @@ const INFORMAL_PATTERNS = [
   /\b(can't|don't|won't|isn't|aren't|didn't|doesn't|haven't|hasn't|hadn't)\b/i // Contractions discouraged in formal essays
 ];
 
-// Complex C1/C2 Syntactic Patterns (12 Comprehensive Structures)
-const SYNTACTIC_PATTERNS = {
+// Complex C1/C2 Syntactic Patterns (20 Comprehensive Structures: 10 C1 Core + 10 C2 Mastery)
+export const SYNTACTIC_PATTERNS = {
   negativeInversion: {
     name: "Negative / Limiting Inversion",
+    level: "C1",
     description: "Seldom / Rarely / Under no circumstances / Not only... inversion",
+    example: "Seldom has society faced... / Under no circumstances should...",
     regex: /\b(seldom|rarely|scarcely|hardly|under no circumstances|on no account|in no way|at no time|little did|not only)\s+(did|does|do|had|have|has|is|was|were|can|could|should|will|would)\s+[a-z]+/i,
     weight: 1.2
   },
   cleftSentence: {
     name: "Cleft / Focus Structure",
+    level: "C1",
     description: "What [clause] is/was/remains... or It is/was [focus] that/who...",
+    example: "What remains paramount is... / It is this shift that...",
     regex: /\b(what\s+[a-z\s]{1,50}\s+(is|was|remains|proves)|it\s+(is|was)\s+[a-z\s]{1,60}\s+(that|who|which))\b/i,
     weight: 1.0
   },
   passiveReporting: {
     name: "Passive Reporting Clause",
+    level: "C1",
     description: "It is widely contended / maintained / believed / postulated that...",
+    example: "It is widely contended that...",
     regex: /\bit\s+is\s+(widely|frequently|commonly|generally|often)?\s*(contended|maintained|argued|asserted|held|claimed|believed|acknowledged|postulated|purported|surmised)\s+that\b/i,
     weight: 1.0
   },
   invertedConditional: {
     name: "Inverted / Conditional without 'If'",
+    level: "C1",
     description: "Were [subject] to... / Had [subject] [participle]... / Should [subject]...",
+    example: "Were governments to act... / Had authorities intervened...",
     regex: /\b(were\s+[a-z\s]{2,20}\s+to\s+[a-z]+|had\s+[a-z\s]{2,20}\s+[a-z]+(ed|en|t)|should\s+[a-z\s]{2,20}\s+[a-z]+)\b/i,
     weight: 1.1
   },
   complexConcession: {
     name: "Advanced Concession / Contrast Marker",
+    level: "C1",
     description: "Notwithstanding, Albeit, Inasmuch as, Be that as it may",
+    example: "Notwithstanding the risks,... / Albeit costly,... / Inasmuch as...",
     regex: /\b(notwithstanding(\s+[a-z]+)?|albeit\s+|inasmuch\s+as|be\s+that\s+as\s+it\s+may|for\s+all\s+that|much\s+as\s+[a-z]+)\b/i,
     weight: 0.9
   },
   participleClause: {
     name: "Fronted Participle / Gerund Clause",
+    level: "C1",
     description: "Having considered... / Confronted with... / Bearing in mind...",
+    example: "Having examined the evidence,... / Confronted with...",
     regex: /(^|[.!?]\s+)(having\s+[a-z]+(ed|en|t)|confronted\s+with|bearing\s+in\s+mind|given\s+the|judging\s+by)\s+[a-z\s,]+/i,
+    weight: 0.8
+  },
+  locativeInversion: {
+    name: "Fronted Adverbial / Locative Inversion",
+    level: "C1",
+    description: "Central to this debate lies... / Among these factors stands...",
+    example: "Central to this debate lies... / Among these variables stands...",
+    regex: /(^|[.!?]\s+)(central\s+to|critical\s+to|crucial\s+to|inherent\s+in|among\s+(these|such|the)\s+[a-z]+|beneath\s+[a-z\s]+)\s+[a-z\s]{0,30}\b(is|are|lies?|stands?|remains?|exists?)\b/i,
+    weight: 1.0
+  },
+  anticipatoryExtraposition: {
+    name: "Anticipatory 'It' Extraposition",
+    level: "C1",
+    description: "It remains difficult / proves counterproductive / is essential to...",
+    example: "It remains exceedingly difficult to reconcile...",
+    regex: /\bit\s+(remains|proves|becomes|appears|seems)\s+(increasingly\s+|exceedingly\s+|manifestly\s+|paradoxically\s+)?(difficult|challenging|evident|clear|apparent|essential|counterproductive|implausible|imperative|crucial)\s+(for\s+[a-z\s]{2,25}\s+)?to\s+[a-z]+/i,
+    weight: 0.9
+  },
+  nominalizedSubject: {
+    name: "Nominalised Rhetorical Subject",
+    level: "C1",
+    description: "The relentless proliferation / systemic erosion of [noun]...",
+    example: "The relentless commodification of knowledge...",
+    regex: /(^|[.!?]\s+)the\s+(unchecked|relentless|rapid|systemic|gradual|widespread|unprecedented|inexorable|growing)\s+[a-z]+(tion|sion|ment|ance|ence|ity|ism)\s+of\s+[a-z]+/i,
+    weight: 0.9
+  },
+  academicHedging: {
+    name: "Epistemic Hedging & Modality",
+    level: "C1",
+    description: "arguably, plausibly, tends to, might well, may serve to...",
+    example: "Regulation may well mitigate... / ...arguably warrants scrutiny",
+    regex: /\b(arguably|plausibly|conceivably|ostensibly|tends?\s+to|appear(s)?\s+to\s+be|might\s+well|may\s+(well\s+)?(prove|serve|exacerbate|undermine|yield|mitigate|warrant))\b/i,
     weight: 0.8
   },
   mandativeSubjunctive: {
     name: "Mandative / Formulaic Subjunctive",
+    level: "C2",
     description: "It is imperative / vital / crucial that [subject] be / remain...",
+    example: "It is imperative that authorities remain / be...",
     regex: /\b(imperative|vital|crucial|essential|paramount|mandatory|critical|prerequisite|demands?|insists?|stipulates?)\s+that\s+[a-z\s]{2,25}\s+(be|remain|adopt|curtail|undergo|scrutinize|implement)\b/i,
     weight: 1.1
   },
   absoluteClause: {
     name: "Nominative Absolute Clause",
+    level: "C2",
     description: "The deliberation having concluded... / All things considered...",
+    example: "The deliberation having concluded,... / All factors considered,...",
     regex: /(^|[.!?]\s+)(the\s+[a-z\s]{2,30}\s+(having\s+(been\s+)?[a-z]+|concluded|exhausted|settled)|all\s+(things|factors|arguments|options)\s+considered|circumstances\s+permitting)/i,
     weight: 1.2
   },
   mixedConditional: {
     name: "Mixed Unreal Conditional",
+    level: "C2",
     description: "Had [past action]... [present result would be]...",
+    example: "Had regulators acted earlier, society would not now be...",
     regex: /\b(had\s+[a-z\s]{2,20}\s+[a-z]+(ed|en|t)|if\s+[a-z\s]{2,20}\s+had\s+[a-z]+(ed|en|t))\b.*?\b(would|could|might)\s+(not\s+)?(be|remain|appear|exist|now|currently)\b/i,
     weight: 1.1
   },
   prepositionalRelative: {
     name: "Prepositional / Formal Relative Clause",
+    level: "C2",
     description: "the ramifications of which, by virtue of which, the extent to which",
+    example: "...a dilemma the ramifications of which... / the extent to which...",
     regex: /\b(by\s+virtue\s+of\s+which|in\s+light\s+of\s+which|the\s+[a-z]+\s+of\s+which|the\s+extent\s+to\s+which|against\s+which|upon\s+which|under\s+which|whereby)\b/i,
     weight: 0.9
   },
   correlativeComparative: {
     name: "Correlative / Proportional Comparative",
+    level: "C2",
     description: "The more..., the greater... / The higher..., the more...",
+    example: "The more interconnected systems become, the greater...",
     regex: /(^|[.!?]\s+)the\s+(more|greater|higher|less|fewer|deeper|further|[a-z]+er)\s+[a-z\s,]{3,35},\s+the\s+(more|greater|higher|less|fewer|deeper|further|[a-z]+er)\b/i,
     weight: 1.0
   },
   invertedConcession: {
     name: "Inverted Concession with Though / As",
+    level: "C2",
     description: "Arduous though it may be... / Compelling as it seems...",
+    example: "Arduous though it may be,... / Compelling as it seems,...",
     regex: /\b([a-z]+)\s+(though|as)\s+(it|they|this|he|she|one)\s+(may|might|is|are|was|were|seems?|appears?)(\s+be)?\s*,/i,
+    weight: 1.0
+  },
+  soSuchInversion: {
+    name: "Fronted 'So / Such' Inversion",
+    level: "C2",
+    description: "So pervasive has [X] become that... / Such is the scale that...",
+    example: "So pervasive has automation become that... / Such is the risk that...",
+    regex: /(^|[.!?]\s+)(so\s+[a-z]+\s+(has|have|had|is|was|were|are|did|does)\s+[a-z\s]{2,35}\s+that|such\s+(is|was|are|were|has\s+been)\s+[a-z\s]{2,45}\s+that)\b/i,
+    weight: 1.1
+  },
+  negativePurposeLest: {
+    name: "Negative Purpose ('Lest' + Subjunctive)",
+    level: "C2",
+    description: "...lest public trust erode / ...lest oversight weaken...",
+    example: "...lest civic trust erode further / ...lest disparities widen",
+    regex: /\blest\s+[a-z\s]{2,25}\s+(should\s+)?[a-z]+\b/i,
+    weight: 1.1
+  },
+  onlyAfterInversion: {
+    name: "Fronted 'Only By / After' Inversion",
+    level: "C2",
+    description: "Only by reforming... can society... / Only after... did...",
+    example: "Only by reforming oversight can authorities preserve...",
+    regex: /(^|[.!?]\s+)only\s+(by|after|when|through|if|once)\s+[^.!?]{4,60}\b(can|could|will|would|did|does|do|has|have|had|is|are|may)\s+[a-z]+/i,
+    weight: 1.1
+  },
+  emphaticDoubleNegation: {
+    name: "Emphatic Litotes / Balanced Negation",
+    level: "C2",
+    description: "far from being..., not without precedent, neither trivial nor...",
+    example: "far from being neutral... / neither trivial nor easily resolved",
+    regex: /\b(far\s+from\s+(being\s+)?[a-z]+|not\s+(altogether\s+|entirely\s+)?without\s+[a-z]+|neither\s+[a-z]+\s+nor\s+(easily\s+|merely\s+)?[a-z]+)\b/i,
     weight: 1.0
   }
 };
@@ -164,15 +252,22 @@ export function analyzeQuickMetrics(text, targetVocabulary = [], targetLevel = '
   const targetWordsUsed = vocabStatus.filter(v => v.used).length;
   const targetWordsTotal = targetVocabulary.length;
 
-  // Grammar detection
+  // Grammar detection + full checklist status
   const detectedGrammar = [];
+  const syntaxChecklist = [];
   for (const [key, struct] of Object.entries(SYNTACTIC_PATTERNS)) {
-    if (struct.regex.test(text)) {
-      detectedGrammar.push({
-        id: key,
-        name: struct.name,
-        description: struct.description
-      });
+    const matched = struct.regex.test(text);
+    const entry = {
+      id: key,
+      name: struct.name,
+      level: struct.level || 'C1',
+      description: struct.description,
+      example: struct.example || struct.description,
+      matched
+    };
+    syntaxChecklist.push(entry);
+    if (matched) {
+      detectedGrammar.push(entry);
     }
   }
 
@@ -205,6 +300,7 @@ export function analyzeQuickMetrics(text, targetVocabulary = [], targetLevel = '
     targetWordsTotal,
     vocabStatus,
     detectedGrammar,
+    syntaxChecklist,
     informalFindings,
     targetLevel,
     targetMin,
@@ -600,19 +696,8 @@ MANDATORY ASSESSMENT CRITERIA & CONSTRAINTS:
 ${vocabItems}
 
 4. SOPHISTICATED SYNTACTIC STRUCTURES (MINIMUM ${minStructures} REQUIRED):
-   Include at least ${minStructures} distinct C1/C2 grammatical structures from the list below to satisfy the obligatory ${targetLevel} syntactic complexity radar. Use the specific syntactic formulas provided so the automated analyzer detects them:
-   - Negative / Limiting Inversion (e.g. "Seldom has [subject]...", "Under no circumstances should [subject]...", "Not only did [subject]...")
-   - Cleft / Focus Structure (e.g. "What remains of paramount concern is...", "It is this systemic deficiency that...")
-   - Passive Reporting Clause (e.g. "It is widely contended that...", "It is commonly maintained that...", "It is held that...")
-   - Inverted Conditional without 'If' (e.g. "Were governments to act...", "Had authorities intervened earlier...", "Should evidence emerge...")
-   - Advanced Concession / Contrast Marker (e.g. "Notwithstanding the apparent benefits,...", "Albeit arduous,...", "Inasmuch as...")
-   - Fronted Participle Clause (e.g. "Having evaluated the empirical evidence,...", "Confronted with systemic challenges,...")
-   - Mandative Subjunctive (e.g. "It is imperative that authorities remain vigilant...", "vital that oversight be maintained...")
-   - Nominative Absolute Clause (e.g. "The regulatory deliberation having concluded, delegates issued...", "All factors considered,...")
-   - Mixed Unreal Conditional (e.g. "Had regulators intervened a decade ago, contemporary society would not now be vulnerable...")
-   - Complex Prepositional / Formal Relative (e.g. "a dilemma the ramifications of which extend globally...", "the extent to which...")
-   - Correlative / Proportional Comparative (e.g. "The more interconnected platforms become, the greater the potential systemic risk...")
-   - Inverted Concession with Though / As (e.g. "Arduous though statutory reform may be,...", "Compelling as the premise appears,...")
+   Include at least ${minStructures} distinct C1/C2 grammatical structures from the 20 structures tracked by the radar below to satisfy the obligatory ${targetLevel} syntactic complexity requirement:
+${Object.values(SYNTACTIC_PATTERNS).map(s => `   - ${s.name} [${s.level}] (e.g. "${s.example}")`).join('\n')}
 
 5. FORMAL ACADEMIC REGISTER (SCALE 2):
    - Maintain a formal, analytical academic register throughout.

@@ -112,22 +112,28 @@ Every single one of the **10 vocabulary words** generated in Stage 1 must be sea
 * **Inflection & Stem Recognition**: Smart lemmatization detects inflected forms (e.g., *mitigate* is recognized when writing *mitigating*, *mitigated*, or *mitigation*).
 * **Live Vocabulary Dock**: A persistent floating dock on Stage 2 displays color-coded chips that turn green with a `✓` checkmark as words are typed, accompanied by a real-time counter (`X/10 Words Used`).
 
-#### E. Real-Time Syntax Radar (14 Complex Structures)
-FluentEdge continuously scans the essay for 14 distinctive C1/C2 syntactic patterns:
-1. **Negative / Limiting Inversion**: *Seldom has...*, *Rarely do...*, *Under no circumstances...*
-2. **Cleft / Focus Structure**: *What remains of paramount concern is...*, *It was the rapid proliferation that...*
-3. **Passive Reporting Clause**: *It is widely contended that...*, *It has long been maintained that...*
-4. **Inverted Conditional (without "if")**: *Were governments to hesitate...*, *Had regulators intervened earlier...*, *Should authorities...*
-5. **Advanced Concession / Contrast**: *Notwithstanding*, *Albeit*, *Inasmuch as*, *Regardless of*
-6. **Fronted Participle / Gerund Clause**: *Having examined the empirical data,...*, *Confronted with systemic failure,...*
-7. **Mandative / Formulaic Subjunctive**: *It is imperative that the commission be impartial...*, *recommend that it remain...*
-8. **Nominative Absolute Clause**: *The conference having concluded, delegates drafted...*, *All factors considered,...*
-9. **Mixed Unreal Conditional**: *Had authorities acted a decade ago, contemporary democracy would not now be vulnerable...*
-10. **Complex Prepositional / Formal Relative**: *a dilemma the ramifications of which extend...*, *mechanisms whereby...*
-11. **Correlative / Proportional Comparative**: *The more interconnected platforms become, the greater the potential risk...*
-12. **Inverted Concession with Though / As**: *Arduous though it may be,...*, *Complex as this reality is,...*
-13. **Fronted Adverbial / Prepositional Locator**: *Central to this debate lies...*, *Among these variables stands...*
-14. **Nominalised Rhetorical Subject**: *The relentless commodification of knowledge...*
+#### E. Real-Time Syntax Radar (20 Complex Structures: 10 C1 Core + 10 C2 Mastery)
+FluentEdge continuously scans the essay for 20 distinctive C1/C2 syntactic patterns organized in live level-specific box grids:
+1. **Negative / Limiting Inversion** (`C1`): *Seldom has...*, *Rarely do...*, *Under no circumstances...*
+2. **Cleft / Focus Structure** (`C1`): *What remains of paramount concern is...*, *It was the rapid proliferation that...*
+3. **Passive Reporting Clause** (`C1`): *It is widely contended that...*, *It has long been maintained that...*
+4. **Inverted Conditional (without "if")** (`C1`): *Were governments to hesitate...*, *Had regulators intervened earlier...*, *Should authorities...*
+5. **Advanced Concession / Contrast** (`C1`): *Notwithstanding*, *Albeit*, *Inasmuch as*, *Be that as it may*
+6. **Fronted Participle / Gerund Clause** (`C1`): *Having examined the empirical data,...*, *Confronted with systemic failure,...*
+7. **Fronted Adverbial / Locative Inversion** (`C1`): *Central to this debate lies...*, *Among these variables stands...*
+8. **Anticipatory 'It' Extraposition** (`C1`): *It remains exceedingly difficult to reconcile...*
+9. **Nominalised Rhetorical Subject** (`C1`): *The relentless commodification of knowledge...*
+10. **Epistemic Hedging & Modality** (`C1`): *may well mitigate...*, *arguably warrants...*, *tends to exacerbate...*
+11. **Mandative / Formulaic Subjunctive** (`C2`): *It is imperative that the commission be impartial...*, *recommend that it remain...*
+12. **Nominative Absolute Clause** (`C2`): *The conference having concluded, delegates drafted...*, *All factors considered,...*
+13. **Mixed Unreal Conditional** (`C2`): *Had authorities acted a decade ago, contemporary democracy would not now be vulnerable...*
+14. **Prepositional / Formal Relative** (`C2`): *a dilemma the ramifications of which extend...*, *mechanisms whereby...*
+15. **Correlative / Proportional Comparative** (`C2`): *The more interconnected platforms become, the greater the potential risk...*
+16. **Inverted Concession with Though / As** (`C2`): *Arduous though it may be,...*, *Complex as this reality is,...*
+17. **Fronted 'So / Such' Inversion** (`C2`): *So pervasive has automation become that...*, *Such is the risk that...*
+18. **Negative Purpose ('Lest' + Subjunctive)** (`C2`): *...lest civic trust erode further*
+19. **Fronted 'Only By / After' Inversion** (`C2`): *Only by enforcing transparent audits can society...*
+20. **Emphatic Litotes / Balanced Negation** (`C2`): *far from being neutral...*, *neither trivial nor easily reversed...*
 
 #### F. Precision AI Prompt Generator (`Alt+P`)
 For learners wanting to observe model essays or rapidly test speech integration, a single click generates an exact, heavily-constrained system prompt tailored for LLMs (ChatGPT, Claude, Gemini):

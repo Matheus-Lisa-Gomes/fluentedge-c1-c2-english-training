@@ -2890,8 +2890,142 @@ body.theme-c2 .radar-count-badge.in-progress {
 
 .radar-badges-row {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.radar-checklist-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.radar-group-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.7px;
+  color: var(--text-muted);
+}
+
+.radar-group-label.is-c1 {
+  color: var(--gold-light);
+}
+
+.radar-group-label.is-c2 {
+  color: #d8b4fe;
+}
+
+.radar-struct-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: 1fr;
   gap: 8px;
+}
+
+.radar-struct-box {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 5px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--text-secondary);
+  transition: all 0.25s ease;
+  min-width: 0;
+}
+
+.radar-struct-box:hover {
+  border-color: rgba(255, 255, 255, 0.26);
+  background: rgba(255, 255, 255, 0.055);
+}
+
+.radar-box-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.radar-struct-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.28;
+}
+
+.radar-box-example {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.radar-box-status {
+  font-size: 11px;
+  font-weight: 800;
+  color: #052e23;
+  background: #34d399;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  box-shadow: 0 0 8px rgba(16, 185, 129, 0.45);
+}
+
+.radar-struct-box.matched {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: #10b981;
+  box-shadow: 0 0 12px rgba(16, 185, 129, 0.18);
+}
+
+.radar-struct-box.matched .radar-struct-name {
+  color: #6ee7b7;
+}
+
+.radar-struct-box.matched .radar-box-example {
+  color: #a7f3d0;
+  opacity: 0.9;
+}
+
+.radar-struct-lvl {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  letter-spacing: 0.4px;
+  flex-shrink: 0;
+}
+
+.radar-struct-lvl.lvl-c1 {
+  background: rgba(223, 177, 91, 0.16);
+  color: var(--gold-light);
+}
+
+.radar-struct-lvl.lvl-c2 {
+  background: rgba(168, 85, 247, 0.2);
+  color: #d8b4fe;
+}
+
+@media (max-width: 900px) {
+  .radar-struct-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .radar-struct-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .radar-badge {
